@@ -1,0 +1,4 @@
+# Optional: read the quantum drive state and more off the game screen
+rapidocr>=3.4
+onnxruntime>=1.20
+numpy>=1.26

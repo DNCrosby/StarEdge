@@ -1,0 +1,376 @@
+"""StarEdge: Star Citizen telemetry on the Corsair Xeneon Edge, run from hotkeys.
+
+    staredge                      # live: telemetry, the Edge, the overlay, hotkeys
+    staredge --demo               # synthetic telemetry, no game needed
+    staredge --edge-window        # no Edge? its pages in an ordinary window
+    staredge overlay ...          # the overlay alone (StarEdge starts it itself)
+
+One process: the telemetry and Game.log readers on threads, the Edge window,
+the control window and the tray icon on Qt's main thread, hotkeys from the
+platform backend's listener. The overlay over the game is a second process
+(on Linux it must be an X11 window), fed through serverhud.py's file.
+"""
+import argparse
+import collections
+import faulthandler
+import logging
+import logging.handlers
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+from . import paths, settings as settings_mod
+from . import platform as plat
+
+log = logging.getLogger("staredge")
+PACKAGE_DIR = Path(__file__).resolve().parent
+
+
+# ---- logging -----------------------------------------------------------------
+class RingHandler(logging.Handler):
+    """Keeps the last lines for the control window's Log tab."""
+
+    def __init__(self, n=4000):
+        super().__init__()
+        self.lines = collections.deque(maxlen=n)
+        self.listeners = []
+        self.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s",
+                                            "%H:%M:%S"))
+
+    def emit(self, record):
+        try:
+            item = (record.levelno, self.format(record))
+        except Exception:
+            return
+        self.lines.append(item)
+        for fn in list(self.listeners):
+            try:
+                fn(*item)
+            except Exception:
+                pass
+
+
+RING = RingHandler()
+
+
+def setup_logging(verbose, log_file):
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s", "%H:%M:%S")
+    root = logging.getLogger()
+    root.setLevel(logging.DEBUG if verbose else logging.INFO)
+    if sys.stdout is not None:                 # none in a windowed Windows build
+        console = logging.StreamHandler(sys.stdout)
+        console.setFormatter(fmt)
+        root.addHandler(console)
+    root.addHandler(RING)
+    if log_file:
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        fh = logging.handlers.RotatingFileHandler(log_file, maxBytes=1_000_000, backupCount=3,
+                                                  encoding="utf-8")
+        fh.setFormatter(logging.Formatter(
+            "%(asctime)s %(levelname)s %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S"))
+        root.addHandler(fh)
+        faulthandler.enable(open(log_file, "a", buffering=1, encoding="utf-8"))
+    sys.excepthook = lambda *exc: log.critical("uncaught exception", exc_info=exc)
+    threading.excepthook = lambda a: log.critical(
+        "uncaught exception in thread %s", a.thread.name if a.thread else "?",
+        exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
+
+
+# ---- arguments -----------------------------------------------------------------
+def parse_args(argv):
+    ap = argparse.ArgumentParser(prog="staredge", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--demo", action="store_true", help="synthetic telemetry, no game needed")
+    ap.add_argument("--ship", default="DRAK_Cutlass_Black", help="ship class used by --demo")
+    ap.add_argument("--channel", help="game channel: auto, LIVE, PTU, ...")
+    ap.add_argument("--game-root", help="Star Citizen's folder (the one holding LIVE, PTU)")
+    ap.add_argument("--address", help="telemetry host:port")
+    ap.add_argument("--edge-screen", help="the Edge's screen by name, e.g. DP-5")
+    ap.add_argument("--edge-window", action="store_true",
+                    help="no Edge connected: show its pages in a window")
+    ap.add_argument("--no-edge", action="store_true", help="don't use the Edge")
+    ap.add_argument("--no-uex", action="store_true", help="no UEX cargo market")
+    ap.add_argument("--no-download", action="store_true", help="nothing from the Star Citizen wiki")
+    ap.add_argument("--no-log", action="store_true", help="don't read Game.log extras")
+    ap.add_argument("--ocr", action="store_true", help="read the game screen with OCR")
+    ap.add_argument("--overlay", choices=settings_mod.CORNERS, help="overlay corner")
+    ap.add_argument("--no-overlay", action="store_true", help="no overlay over the game")
+    ap.add_argument("--no-hotkeys", action="store_true", help="don't listen for hotkeys")
+    ap.add_argument("--hidden", action="store_true", help="start in the tray")
+    ap.add_argument("--log-file", default=str(paths.LOG_FILE), help="'' for none")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    return ap.parse_args(argv)
+
+
+def effective(args):
+    """The settings with this run's flags on top."""
+    s = settings_mod.load()
+    if args.channel:
+        s["channel"] = args.channel
+    if args.game_root:
+        s["game_root"] = args.game_root
+    if args.address:
+        s["address"] = args.address
+    if args.edge_screen:
+        s["edge_screen"] = args.edge_screen
+    if args.edge_window:
+        s["edge_window"] = True
+    if args.no_uex:
+        s["uex"] = False
+    if args.no_download:
+        s["download"] = False
+    if args.no_log:
+        s["game_log"] = False
+    if args.ocr:
+        s["ocr"] = True
+    if args.overlay:
+        s["overlay"], s["overlay_corner"] = True, args.overlay
+    if args.no_overlay:
+        s["overlay"] = False
+    if args.no_hotkeys:
+        s["hotkeys"] = False
+    if args.verbose:
+        s["verbose"] = True
+    return s
+
+
+def self_command(*more):
+    """How to start StarEdge again (the overlay, a restart), frozen or not."""
+    if getattr(sys, "frozen", False):
+        return [sys.executable, *more]
+    return [sys.executable, "-m", "staredge", *more]
+
+
+# ---- the app ---------------------------------------------------------------------
+class App:
+    def __init__(self, args, qapp):
+        from PySide6.QtCore import QObject, QTimer, Signal
+
+        self.args, self.qapp = args, qapp
+        self.settings = s = effective(args)
+        paths.set_game_root(s["game_root"] or None)
+        self.channel = paths.AutoChannel(s["channel"])
+        self.edge = None
+        self.overlay_proc = None
+        self.edge_note = ""
+        log.info("StarEdge starting on %s (game folder %s, channel %s)", plat.NAME,
+                 paths.game_root(), self.channel())
+
+        # hotkey presses arrive on the listener's thread: run them on Qt's
+        class Bridge(QObject):
+            call = Signal(object)
+        self.bridge = Bridge()
+        self.bridge.call.connect(lambda fn: fn())
+
+        self._start_data()
+        self._start_edge()
+        self._start_overlay()
+        self._start_hotkeys()
+
+        self.timer = QTimer()
+        self.timer.timeout.connect(self.tick)
+        self.timer.start(500)
+
+    # -- game data --
+    def _start_data(self):
+        from .state import GameState
+        from .telemetry import Schema, TelemetryClient, ensure_schema, game_log
+        s = self.settings
+        self.extras = None
+        if s["game_log"] and not self.args.demo:
+            from .gamelog import LogExtras, LogFollower
+            self.extras = LogExtras(lookup_cargo=s["download"])
+            LogFollower(lambda: game_log(self.channel()), self.extras).start()
+        screen = None
+        if s["ocr"] and not self.args.demo:
+            try:
+                from .ocr import ScreenExtras
+                screen = ScreenExtras()
+            except ImportError as e:
+                log.warning("ocr: not installed (%s); see requirements-ocr.txt", e)
+        jumps = None
+        if not self.args.demo:
+            from .qtlog import Recorder
+            jumps = Recorder()
+        self.state = GameState(self.extras, screen, jumps)
+        if screen is not None:
+            from .ocr import ScreenReader
+            ScreenReader(self.state, screen).start()
+
+        def on_status(st):
+            self.state.set_status(st)
+            log.info("telemetry: %s", st)
+
+        if self.args.demo:
+            from .demo import DemoFeed
+            ch = "LIVE" if s["channel"] == "auto" else s["channel"]
+            try:
+                schema = Schema(ensure_schema(ch))
+            except FileNotFoundError as e:
+                log.error("demo: %s", e)
+                self.feed = None
+                return
+            self.feed = DemoFeed(schema, self.state.apply, on_status, ship=self.args.ship)
+        else:
+            self.feed = TelemetryClient(self.state.apply, on_status, self.channel,
+                                        s["address"] or None, None)
+        self.feed.start()
+
+    # -- the Edge --
+    def _start_edge(self):
+        s = self.settings
+        if self.args.no_edge:
+            self.edge_note = "off (--no-edge)"
+            return
+        from . import edge as edgemod
+        screen = edgemod.find_screen(self.qapp, s["edge_screen"] or None)
+        windowed = False
+        if screen is None:
+            names = ", ".join(f"{x.name()} {x.model()} {x.size().width()}x{x.size().height()}"
+                              for x in self.qapp.screens())
+            if not s["edge_window"]:
+                self.edge_note = "no Xeneon Edge found (screens: " + names + ")"
+                log.warning("edge: %s", self.edge_note)
+                return
+            screen, windowed = self.qapp.primaryScreen(), True
+        uex = catalog = None
+        if s["uex"]:
+            from .fleet import Catalog
+            from .uex import UexTrade
+            uex = UexTrade()
+            catalog = Catalog(fetch=s["download"])
+        from .items import Items
+        self.edge = edgemod.EdgeWindow(self.state, screen, uex, catalog,
+                                       Items(enabled=s["download"]), windowed=windowed)
+        g = screen.geometry()
+        self.edge_note = (f"in a window on {screen.name()}" if windowed else
+                          f"{screen.name()} ({screen.model() or '?'}, {g.width()}x{g.height()})")
+        log.info("edge: %s", self.edge_note)
+
+    # -- the overlay --
+    def _start_overlay(self):
+        from . import serverhud
+        s = self.settings
+        if not s["overlay"] or self.args.demo:
+            return
+        serverhud.enabled = True
+        serverhud.corner = s["overlay_corner"]
+        serverhud.write()
+        cmd = self_command("overlay", "--channel", s["channel"], "--corner", s["overlay_corner"],
+                           "--follow-app")
+        if s["game_root"]:
+            cmd += ["--game-root", s["game_root"]]
+        if not s["download"]:
+            cmd.append("--no-download")
+        kw = {}
+        if sys.platform == "win32":
+            kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            self.overlay_proc = subprocess.Popen(cmd, cwd=str(PACKAGE_DIR.parent), **kw)
+            log.info("overlay: started (PID %d, %s)", self.overlay_proc.pid, s["overlay_corner"])
+        except OSError as e:
+            log.warning("overlay: can't start: %s", e)
+
+    def overlay_state(self):
+        if not self.settings["overlay"]:
+            return "off"
+        if self.args.demo:
+            return "off in demo"
+        if self.overlay_proc is None:
+            return "didn't start"
+        code = self.overlay_proc.poll()
+        return "running" if code is None else f"stopped (exit {code})"
+
+    # -- hotkeys --
+    def _start_hotkeys(self):
+        from .hotkeys import Dispatcher
+        self.listener = plat.HotkeyListener(lambda combo: self.dispatcher.fire(combo))
+        self.dispatcher = Dispatcher(self, self.listener, self.bridge.call.emit)
+        if self.settings["hotkeys"]:
+            self.dispatcher.start()
+        else:
+            self.listener.status = "off in the options"
+
+    def tick(self):
+        from . import serverhud
+        snap = self.state.snapshot()
+        serverhud.sample(snap)          # writes the overlay's file while it runs
+        if self.settings["hotkeys"]:
+            self.dispatcher.reload_if_changed()
+
+    def shutdown(self):
+        if getattr(self, "_down", False):
+            return
+        self._down = True
+        log.info("StarEdge stopping")
+        try:
+            self.dispatcher.stop()
+        except Exception:
+            pass
+        if self.feed is not None:
+            self.feed.stop()
+        if self.overlay_proc is not None and self.overlay_proc.poll() is None:
+            self.overlay_proc.terminate()
+            try:
+                self.overlay_proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.overlay_proc.kill()
+        if self.edge is not None:
+            self.edge.close()
+
+    def restart(self):
+        """Start again with the saved settings (same flags)."""
+        self.shutdown()
+        subprocess.Popen(self_command(*sys.argv[1:]), cwd=str(PACKAGE_DIR.parent))
+        self.qapp.quit()
+
+
+def load_fonts():
+    """Fonts shipped with StarEdge (staredge/fonts/*.ttf: DejaVu on Windows,
+    which the Edge is drawn in and Windows doesn't have)."""
+    from PySide6.QtGui import QFontDatabase
+    for f in sorted((PACKAGE_DIR / "fonts").glob("*.ttf")):
+        QFontDatabase.addApplicationFont(str(f))
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "overlay":
+        from . import overlay
+        return overlay.main(argv[1:])
+    args = parse_args(argv)
+    s = effective(args)
+    setup_logging(s["verbose"], Path(args.log_file) if args.log_file else None)
+    if hasattr(plat, "migrate"):
+        copied = plat.migrate(paths.CONFIG_DIR, paths.CACHE_DIR)
+        if copied:
+            log.info("brought over sc-deck's settings: %s", ", ".join(copied))
+
+    from PySide6.QtGui import QIcon
+    from PySide6.QtWidgets import QApplication
+    qapp = QApplication(["StarEdge"])
+    qapp.setApplicationName("StarEdge")
+    qapp.setDesktopFileName("staredge")
+    qapp.setQuitOnLastWindowClosed(False)
+    qapp.setWindowIcon(QIcon(str(PACKAGE_DIR / "icon.png")))
+    load_fonts()
+
+    app = App(args, qapp)
+    from .control import ControlWindow
+    win = ControlWindow(app)
+    if not (args.hidden or s["start_hidden"]):
+        win.show()
+
+    import signal
+    signal.signal(signal.SIGINT, lambda *_: qapp.quit())
+    signal.signal(signal.SIGTERM, lambda *_: qapp.quit())
+    from PySide6.QtCore import QTimer
+    pulse = QTimer()                 # let Python see signals while Qt runs
+    pulse.timeout.connect(lambda: None)
+    pulse.start(250)
+    try:
+        return qapp.exec()
+    finally:
+        app.shutdown()

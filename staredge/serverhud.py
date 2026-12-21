@@ -1,0 +1,205 @@
+"""Server health and panel switches for the in-game overlay.
+
+StarEdge samples the game's debug telemetry (game.debug: server FPS and frame
+times, hitches, ping, packet loss, the client's FPS, GPU and VRAM) once a
+second and keeps the last few minutes. The HUD hotkeys (commands.py) turn the
+overlay's panels on and off; this writes their settings, and while the server
+panel is on the latest values and their history, to server_hud.json in the
+state folder, which the overlay (a separate process, overlay.py) reads once a
+second.
+
+The HUD hotkeys work only while the overlay runs (app.py sets `enabled`). The
+telemetry needs `server.game.telemetry.debug.displayinfo = 1` in the
+channel's user.cfg.
+"""
+import json
+import logging
+import os
+import time
+from collections import deque
+
+from .paths import STATE_DIR
+
+log = logging.getLogger(__name__)
+
+FILE = STATE_DIR / "server_hud.json"
+HISTORY_S = 180          # seconds of history kept (one sample a second)
+STALE_S = 5              # the overlay hides the panel when the file is older
+
+enabled = False          # the overlay runs (set by __main__)
+shown = False            # the server panel is on (the HUD page's SERVER key)
+route_shown = True       # the contract route panel is on (ROUTE key)
+swapped = False          # route and server panels on each other's side (SWAP key)
+corner = "top-right"     # the route panel's corner (the overlay option)
+focus = None             # mission id whose objectives the route panel shows (None: all)
+hidden = False           # every panel off for a moment
+
+# what's sampled: name -> path under game.debug
+FIELDS = {
+    "server_fps": "server.fps",
+    "server_min_ms": "server.min_frame_time_ms",
+    "server_max_ms": "server.max_frame_time_ms",
+    "hitches": "server.hitch_count",
+    "ping_ms": "network.ping_ms",
+    "loss_pct": "network.packet_loss_percent",
+    "in_bps": "network.bits_per_second_in",
+    "out_bps": "network.bits_per_second_out",
+    "fps": "fps",
+    "frame_ms": "frame_time_ms",
+    "main_ms": "main_thread_ms",
+    "render_ms": "render_thread_ms",
+    "gpu_ms": "gpu_ms",
+    "vram_used_mb": "vram.used_mb",
+    "vram_budget_mb": "vram.budget_mb",
+}
+GRAPHED = ("server_fps", "ping_ms", "loss_pct", "fps")
+
+_hist = {k: deque(maxlen=HISTORY_S) for k in GRAPHED}
+_hitch_log = deque(maxlen=HISTORY_S)     # (time, hitch count) to count the last minute
+_now = {}
+_last_sample = 0.0
+_last_write = 0.0
+
+
+def _value(s, path):
+    """game.debug value, or None when the game doesn't send it."""
+    parent, _, field = path.rpartition(".")
+    msg = s.raw("game", "debug" + ("." + parent if parent else ""))
+    if msg is None:
+        return None
+    try:
+        if msg.DESCRIPTOR.fields_by_name[field].has_presence and not msg.HasField(field):
+            return None
+        return getattr(msg, field)
+    except (KeyError, AttributeError):
+        return None
+
+
+def sample(s, now=None):
+    """Take one sample (at most once a second) and write the file if shown."""
+    global _last_sample, _now
+    now = time.time() if now is None else now
+    if now - _last_sample < 1.0:
+        return
+    _last_sample = now
+    live = getattr(s, "live", False) and s.raw("game", "debug") is not None
+    if live:
+        _now = {k: _value(s, p) for k, p in FIELDS.items()}
+        _now["shard"] = _value(s, "shard_name") or None
+        for k in GRAPHED:
+            _hist[k].append(_now.get(k))
+        if _now.get("hitches") is not None:
+            _hitch_log.append((now, _now["hitches"]))
+    else:
+        _now = {}
+    if enabled:
+        write(now)        # keeps the file fresh: the overlay trusts it only then
+
+
+def latest():
+    return dict(_now)
+
+
+def hitches_last_minute(now=None):
+    now = time.time() if now is None else now
+    old = [c for t, c in _hitch_log if now - t <= 60]
+    if len(old) < 2:
+        return None
+    return max(0, old[-1] - old[0])
+
+
+def toggle():
+    global shown
+    shown = not shown
+    log.info("server hud: %s", "on" if shown else "off")
+    write()
+    return shown
+
+
+def toggle_route():
+    global route_shown
+    route_shown = not route_shown
+    log.info("route panel: %s", "on" if route_shown else "off")
+    write()
+    return route_shown
+
+
+def swap():
+    global swapped
+    swapped = not swapped
+    log.info("hud panels: %s", "swapped" if swapped else "as set")
+    write()
+    return swapped
+
+
+def set_focus(mid):
+    """Show one contract's objectives on the route panel (None: no card).
+    Turns the route panel on, since that's where they go."""
+    global focus, route_shown
+    focus = mid
+    if mid is not None:
+        route_shown = True
+    log.info("route panel focus: %s", mid or "all contracts")
+    write()
+
+
+def hide_all(on):
+    """Take every overlay panel off the screen (on) or put them back: the
+    overlay checks this five times a second."""
+    global hidden
+    hidden = on
+    write()
+
+
+def side(server=False):
+    """'left' or 'right': where the route panel (or the server panel) is."""
+    h = corner.split("-")[1]
+    if server != swapped:
+        h = "left" if h == "right" else "right"
+    return h
+
+
+def write(now=None):
+    """server_hud.json: {"show", "route", "swap", "at", "now", "hist", "hitches_1m"}."""
+    global _last_write
+    now = time.time() if now is None else now
+    data = {"show": shown, "route": route_shown, "swap": swapped, "focus": focus,
+            "hide": hidden, "at": now}
+    if shown:
+        data.update(now=_now, hist={k: list(v) for k, v in _hist.items()},
+                    hitches_1m=hitches_last_minute(now))
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data))
+        os.replace(tmp, FILE)
+        _last_write = now
+    except OSError as e:
+        log.warning("server hud: can't write %s: %s", FILE, e)
+
+
+def controls(path=FILE, now=None):
+    """For the overlay: {"route": bool, "swap": bool, "focus": mission id or
+    None}; the defaults when the
+    file is missing or stale (StarEdge not writing it)."""
+    now = time.time() if now is None else now
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        data = {}
+    if now - data.get("at", 0) > STALE_S:
+        data = {}
+    return {"route": data.get("route", True), "swap": data.get("swap", False),
+            "focus": data.get("focus"), "hide": data.get("hide", False)}
+
+
+def read(path=FILE, now=None):
+    """For the overlay: the data to draw, or None (off, stale or missing)."""
+    now = time.time() if now is None else now
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not data.get("show") or now - data.get("at", 0) > STALE_S:
+        return None
+    return data

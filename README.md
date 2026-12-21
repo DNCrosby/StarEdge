@@ -1,0 +1,178 @@
+# StarEdge
+
+Star Citizen's local telemetry on a **Corsair Xeneon Edge** (the 2560×720
+touch screen), as a standalone app: no Stream Deck needed. It's the Edge
+part of sc-deck (SC_StreamDeckTelemetry), and the Stream Deck XL keys that
+ran the Edge and the in-game overlay are now **global hotkeys** you can
+remap, with warnings when a combo steps on a Star Citizen bind.
+
+![Flight instruments](docs/edge_flight.png)
+
+## Branches
+
+| Branch | For | Platform backend |
+|---|---|---|
+| `main` | the shared core: no platform backend, doesn't run by itself | — |
+| `linux` | Nobara, Bazzite, Fedora and other Linux desktops (KDE Plasma, GNOME) | `staredge/platform/linux.py`: evdev hotkeys, X11 game window |
+| `windows11` | Windows 11 (and 10) | `staredge/platform/windows.py`: RegisterHotKey, Win32 game window |
+
+Everything that doesn't depend on the OS (telemetry, Game.log, the Edge
+pages, the overlay, hotkeys and their checks, the control window) lives on
+`main`. Fix shared code on `main` and merge it into both platform branches:
+
+```bash
+git checkout main      # fix, commit
+git checkout linux     && git merge main
+git checkout windows11 && git merge main
+```
+
+Platform branches only add their backend, packaging and a `docs/` page:
+[docs/LINUX.md](docs/LINUX.md) on `linux`, [docs/WINDOWS.md](docs/WINDOWS.md)
+on `windows11`.
+
+## What it shows
+
+- **Edge pages**, four per side, picked by hotkey (they were the four red
+  keys down the XL's left column):
+
+  | Hotkey (default) | Seated in a ship | On foot |
+  |---|---|---|
+  | Ctrl+Alt+6 | **FLIGHT**: compass / quantum strip, speed, G, shields and hull, vertical speed, altimeters | **LOADOUT**: weapons, magazines, medpens, armour |
+  | Ctrl+Alt+7 | **MINING**: ship status, where minerals sell best | **PLACE**: where you are, what's here, your map |
+  | Ctrl+Alt+8 | **SALVAGE**: ship status, who buys RMC / CMAT / scrap | **VITALS**: health, O₂, food, water, heart, money |
+  | Ctrl+Alt+9 | **MARKET**: the UEX cargo market | **MARKET** |
+
+  Until you pick, the Edge picks: the ship's job seated (MINING in a
+  Prospector, MOLE, Golem…, SALVAGE in a Vulture, Reclaimer, Fortune, else
+  FLIGHT), the market on foot. Each side keeps its own pick.
+- **Overlay** over the game (borderless windowed): the contract route panel
+  and the server health panel. On Linux an X11 window, on Windows a topmost
+  click-through window; both follow the game window.
+- **Toasts:** every hotkey says what it did across the bottom of the Edge
+  for a moment ("SERVER PANEL ON", "HAUL WITH CATERPILLAR · 3 of 7").
+- Night lighting, the quantum jump log, OCR (optional) and the UEX market
+  work as in sc-deck.
+
+## Hotkeys
+
+![Hotkeys tab](docs/hotkeys.png)
+
+| Default | Does | Was on the Stream Deck XL |
+|---|---|---|
+| Ctrl+Alt+1 | server health panel on / off | HUD page: SERVER |
+| Ctrl+Alt+2 | contract route panel on / off | HUD page: ROUTE |
+| Ctrl+Alt+3 | swap the panels' sides | HUD page: SWAP SIDES |
+| Ctrl+Alt+4 | objectives: next contract (all, 1, 2, …, all) | HUD page: OBJECTIVES |
+| Ctrl+Alt+Shift+4 | objectives: previous contract | HUD page: PREV |
+| Ctrl+Alt+6 … 9 | Edge page 1 … 4 | left column, red keys |
+| Ctrl+Alt+, | cargo fleet: previous ship (bigger hold) | fleet keys: ◀ |
+| Ctrl+Alt+. | cargo fleet: next ship (smaller hold) | fleet keys: ▶ |
+| Ctrl+Alt+/ | cargo fleet: back to the ship last flown | fleet keys: HAUL WITH |
+
+Change them in the control window's **Hotkeys** tab: pick a command, **Set…**
+and press the combo (or type it: `ctrl+alt+kp1`). **Test** runs a command
+without the hotkey. They're saved in `hotkeys.json` in the config folder
+(only those you changed) and apply at once.
+
+### The checks
+
+Each hotkey is checked against Star Citizen's keyboard binds (the defaults
+in `staredge/scbinds.py`, plus every keyboard rebind in your channel's
+`user/client/0/Profiles/default/actionmaps.xml`), the desktop's own
+shortcuts, and the other hotkeys:
+
+| Level | When | Example |
+|---|---|---|
+| **conflict** (red) | the exact combo is a game bind, a desktop shortcut, or another StarEdge hotkey | `N` (landing gear), `Alt+N` (ATC), `Ctrl+Alt+F2` (Linux: switches to a text console), `Ctrl+Num 8` with sc-deck's shield-face rebind |
+| **caution** (amber) | the game binds the key with some of these modifiers, or the hotkey has no modifier / Shift only | `Ctrl+Alt+N`: LAlt+N is ATC; the game may still read it as that |
+| **note** (grey) | the game binds the key alone | `Ctrl+Alt+4`: 4 is gadget / medpen on foot; the game keeps 4 and its modified combos apart, so this is usually fine |
+
+Setting a combo with a conflict asks first. What happens on a clash
+depends on the platform: on Linux StarEdge reads the keyboard beside the
+game, so **both** act; on Windows the hotkey is taken before the game sees
+it, so that game bind **stops working** while StarEdge runs.
+
+The defaults marked "verified" in `scbinds.py` were read from the game's
+`defaultProfile.xml` (4.10) for sc-deck; the rest are best known
+(`[game default, best known]` in the warning). The three overlay defaults
+Ctrl+Alt+1 … 3 get a *caution* because LAlt+1 … 3 are listed as "pin
+target", one of the best-known ones: check in game, and correct
+`DEFAULTS` if it's wrong.
+
+Hotkeys follow key **positions** (a US layout's names): on another layout
+`Ctrl+Alt+,` is the key where US keyboards have the comma.
+
+## Star Citizen setup
+
+The Status tab checks all of this and fixes what it can.
+
+1. The RSI Launcher must be started with these in its environment (the
+   game inherits them): `GRPC_CLIENT_SERVER_ENABLED=true`,
+   `GRPC_CLIENT_SERVER_PORT=2942`. **Launch Star Citizen** in StarEdge does
+   it (see your platform's page for how).
+2. 5.0 and later also need, in each channel's `user.cfg`
+   (**Add the telemetry lines to user.cfg** writes them):
+
+   ```
+   server.game.telemetry.enabled = 1
+   server.game.telemetry.trigger.actions.enabled = 1
+   server.game.telemetry.debug.displayinfo = 1
+   ```
+
+The telemetry schema is extracted from the channel's `StarCitizen.exe`
+into StarEdge's state folder whenever the build changes (it's CIG's, so it
+isn't in git).
+
+## Running
+
+```
+staredge                 live: telemetry, the Edge, the overlay, hotkeys
+staredge --demo          synthetic telemetry, no game needed
+staredge --edge-window   no Edge connected: its pages in an ordinary window
+staredge --hidden        start in the tray
+staredge --help          everything else (each option overrides settings.json once)
+python -m staredge.edge --preview out.png --at 32   # draw the Edge once from demo data
+staredge overlay --preview out.png                  # draw the overlay once
+```
+
+How to install and start it is on your platform's page.
+
+Closing the control window leaves StarEdge in the tray; **Quit** is in the
+tray menu and on the Status tab.
+
+## Files
+
+| | Linux | Windows |
+|---|---|---|
+| settings, hotkeys, night lighting, fleet, maps | `~/.config/staredge/` | `%APPDATA%\StarEdge\` |
+| log, quantum jumps, schema, overlay data | `~/.local/state/staredge/` | `%LOCALAPPDATA%\StarEdge\state\` |
+| UEX, wiki caches | `~/.cache/staredge/` | `%LOCALAPPDATA%\StarEdge\cache\` |
+
+On Linux the first run copies sc-deck's settings (fleet, removed contracts,
+night lighting, maps, OCR regions) and caches, if there are any.
+
+## Layout of the code
+
+| | |
+|---|---|
+| `app.py` | the app: data, Edge window, overlay process, hotkeys, tray |
+| `control.py` | control window: Status, Hotkeys, Options, Log |
+| `commands.py` | what hotkeys do (add one here) |
+| `hotkeys.py`, `keynames.py`, `scbinds.py` | hotkey file, combos, the checks, Star Citizen's binds |
+| `edge.py`, `edge_pages.py`, `edgectl.py`, `ledfont.py`, `night.py` | the Edge |
+| `overlay.py`, `serverhud.py` | the overlay and the file that drives it |
+| `telemetry.py`, `protos.py`, `state.py`, `situation.py`, `demo.py` | telemetry |
+| `gamelog.py`, `missions.py`, `plan.py`, `starmap.py`, `contractinfo.py`, `loadout.py` | Game.log, contracts and the route |
+| `uex.py`, `fleet.py`, `items.py`, `wiki.py` | UEX and the wiki |
+| `ocr.py`, `screen.py`, `qtlog.py` | OCR, the game window, the jump log |
+| `gamesetup.py`, `settings.py`, `paths.py` | setup checks, options, folders |
+| `platform/` | the OS backend (per branch) |
+
+## Not checked yet
+
+- On a real Edge and in a real game: the app has only run against demo
+  telemetry and offscreen so far; the hotkey listener was fed synthetic key
+  events.
+- The best-known default binds in `scbinds.py` (and whether Star Citizen
+  acts on LAlt+N when Ctrl+Alt+N is pressed).
+- The Windows branch hasn't been run on Windows yet (see docs/WINDOWS.md).

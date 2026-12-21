@@ -1,0 +1,177 @@
+{
+ "_comment": "Screen regions sc-deck reads with OCR. box = [x0, y0, x1, y1] as fractions of the game window, or with area 16:9 of the centred 16:9 part of a wider window (where the HUD is laid out). when = nav (quantum drive powered, telemetry not reporting quantum state), vehicle, foot or always. match: value -> words or phrases, tried in order; the first value with a hit wins. ignore: texts with these phrases are skipped. percent: extra value -> words; 'SPOOLING 11%' gives qt_spool 0.11. Override any region in ~/.config/sc-deck/ocr_regions.json. Find boxes and wording with tools/ocr_probe.py.",
+ "qt_state": {
+  "_checked": "LIVE 4.10, Drake Golem, 5120x1440: the status bar under the centre screen reads READY / SPOOLING 11% / CALIBRATING 20% / OBSTRUCTED / TOO CLOSE / COOLING 80%. The bar still says READY during quantum travel: travel comes from qt_travel.",
+  "when": "nav",
+  "area": "16:9",
+  "box": [
+   0.25,
+   0.1,
+   0.75,
+   0.75
+  ],
+  "every": 1.5,
+  "ttl": 3.5,
+  "max_width": 1280,
+  "ignore": [
+   "ready to scan",
+   "flight ready",
+   "scanning",
+   "too close"
+  ],
+  "match": {
+   "TRAVELING": [
+    "traveling",
+    "travelling",
+    "in transit"
+   ],
+   "COOLDOWN": [
+    "cooling"
+   ],
+   "SPOOLING": [
+    "spooling"
+   ],
+   "CALIBRATING": [
+    "calibrating"
+   ],
+   "OBSTRUCTED": [
+    "obstructed"
+   ],
+   "READY": [
+    "ready"
+   ]
+  },
+  "percent": {
+   "qt_spool": [
+    "spooling"
+   ],
+   "qt_calibration": [
+    "calibrating"
+   ],
+   "qt_cooldown": [
+    "cooling"
+   ]
+  }
+ },
+ "qt_travel": {
+  "_checked": "LIVE 4.10, Drake Golem, 5120x1440: the key hints at the bottom right read QT ENGAGE before the jump and QT EXIT during it (OCR often reads QT as OT)",
+  "when": "nav",
+  "area": "16:9",
+  "box": [
+   0.76,
+   0.8,
+   1.0,
+   0.96
+  ],
+  "every": 1.0,
+  "ttl": 3.0,
+  "max_width": 1280,
+  "match": {
+   "TRAVELING": [
+    "qt exit",
+    "ot exit",
+    "q exit"
+   ]
+  }
+ },
+ "qt_target": {
+  "_checked": "LIVE 4.10, 5120x1440: markers are a label above a chevron and the distance below (DROP OFF IRON / 13.6Gm); the crosshair sits on the quantum target once aligned",
+  "when": "qt_target",
+  "area": "16:9",
+  "box": [
+   0.38,
+   0.36,
+   0.62,
+   0.66
+  ],
+  "aim": [
+   0.5,
+   0.525
+  ],
+  "extract": "target",
+  "every": 1.0,
+  "ttl": 3.0,
+  "max_width": 1280
+ },
+ "qt_fuel": {
+  "_checked": "LIVE 4.10, 5120x1440: left of the visor, H2 FUEL 4.13M/4.30M and QT FUEL 1.05M/1.10M (current/max); global chat starts just below; RSI Constellation Andromeda: top left on the canopy strut, slanted (alt_boxes[0]); reads QT FUEL 6.48M/7.00M",
+  "when": "vehicle",
+  "area": "16:9",
+  "box": [
+   0.0,
+   0.33,
+   0.22,
+   0.404
+  ],
+  "extract": "gauge",
+  "label": "qt fuel",
+  "every": 3.0,
+  "ttl": 10.0,
+  "max_width": 1280,
+  "alt_boxes": [
+   [
+    0.0,
+    0.0,
+    0.3,
+    0.16
+   ]
+  ]
+ },
+ "mining": {
+  "_checked": "NOT CHECKED YET: box and label words are a first guess at the 4.x / 5.0 mining HUD (laser power, the scan readout of the rock in your sights, the ore hold). Read a screenshot with tools/ocr_probe.py --image and fix box / words here or in ~/.config/sc-deck/ocr_regions.json.",
+  "when": "mining",
+  "area": "16:9",
+  "box": [
+   0.18,
+   0.12,
+   0.92,
+   0.96
+  ],
+  "extract": "fields",
+  "fields": {
+   "mining_laser": {
+    "words": [
+     "laser power",
+     "power"
+    ],
+    "kind": "percent"
+   },
+   "rock_mass": {
+    "words": [
+     "mass"
+    ],
+    "kind": "number"
+   },
+   "rock_resistance": {
+    "words": [
+     "resistance"
+    ],
+    "kind": "percent"
+   },
+   "rock_instability": {
+    "words": [
+     "instability"
+    ],
+    "kind": "number"
+   },
+   "rock_quality": {
+    "words": [
+     "quality"
+    ],
+    "kind": "number"
+   },
+   "mining_hold": {
+    "words": [
+     "cargo",
+     "ore hold",
+     "capacity",
+     "hold"
+    ],
+    "kind": "amount"
+   }
+  },
+  "every": 1.5,
+  "ttl": 4.0,
+  "max_width": 1600
+ }
+}

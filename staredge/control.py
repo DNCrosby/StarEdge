@@ -1,0 +1,764 @@
+"""StarEdge's control window and tray icon.
+
+Tabs:
+- Status: telemetry, the Edge, the overlay, the hotkey listener; setup
+  checks with buttons that fix them (user.cfg lines, starting the game).
+- Hotkeys: every command, its combo and how it fares against Star Citizen's
+  binds, the desktop's shortcuts and the other hotkeys (hotkeys.check).
+  Set... records a combo; changes apply at once.
+- Options: saved to settings.json, applied on Restart; cargo fleet and
+  night lighting apply at once.
+- Log: the live log.
+
+Closing the window hides it to the tray (StarEdge keeps running); Quit is
+in the tray menu and on the Status tab.
+"""
+import logging
+
+from PySide6.QtCore import Qt, QTime, QTimer
+from PySide6.QtGui import QAction, QBrush, QColor, QIcon
+from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
+                               QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView,
+                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
+                               QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSystemTrayIcon,
+                               QTabWidget, QTimeEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+                               QWidget)
+
+from . import gamesetup, hotkeys, keynames, night, paths, settings as settings_mod
+from . import platform as plat
+from .commands import BY_ID, COMMANDS, defaults
+
+log = logging.getLogger(__name__)
+
+LEVEL_COLORS = {"conflict": "#e5534b", "caution": "#d29922", "note": "#7d8a99", None: "#3fb950"}
+LEVEL_TEXT = {"conflict": "CONFLICT", "caution": "caution", "note": "note", None: "OK"}
+
+
+def _label(text, wrap=True, muted=False):
+    lab = QLabel(text)
+    lab.setWordWrap(wrap)
+    lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
+    if muted:
+        lab.setStyleSheet("color: #8b949e;")
+    return lab
+
+
+# ---- recording a hotkey ------------------------------------------------------------
+class RecordDialog(QDialog):
+    """Press the combo; it shows with its checks. OK keeps it."""
+
+    def __init__(self, parent, cid, mapping, check):
+        super().__init__(parent)
+        self.cid, self.mapping, self.check = cid, mapping, check
+        self.combo = mapping.get(cid, "")
+        self.setWindowTitle("Set hotkey")
+        self.resize(560, 300)
+        self.shown = QLabel()
+        self.shown.setAlignment(Qt.AlignCenter)
+        self.shown.setStyleSheet("font-size: 26px; font-weight: bold; padding: 14px;")
+        self.issues = _label("")
+        self.issues.setTextFormat(Qt.RichText)
+        typed = QLineEdit()
+        typed.setPlaceholderText("…or type it, e.g. ctrl+alt+kp1, then Enter")
+        typed.returnPressed.connect(lambda: self._typed(typed))
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        for b in buttons.buttons():
+            b.setFocusPolicy(Qt.NoFocus)     # Enter and Space are keys to record
+        lay = QVBoxLayout(self)
+        lay.addWidget(_label(f"<b>{BY_ID[cid].label}</b><br>Press the combo now. "
+                             "Use modifiers (Ctrl+Alt+…) so it doesn't go off while you play "
+                             "or type in chat."))
+        lay.addWidget(self.shown)
+        lay.addWidget(self.issues, 1)
+        lay.addWidget(typed)
+        lay.addWidget(buttons)
+        self._show()
+
+    def _typed(self, edit):
+        try:
+            self.combo = keynames.hotkey(edit.text())
+        except keynames.ComboError as e:
+            self.issues.setText(f"<span style='color:#e5534b'>{e}</span>")
+            return
+        self._show()
+
+    def keyPressEvent(self, ev):
+        combo = plat.combo_from_qt(ev)
+        if combo:
+            self.combo = combo
+            self._show()
+        ev.accept()
+
+    def _show(self):
+        self.shown.setText(keynames.display(self.combo) if self.combo else "(none)")
+        m = dict(self.mapping, **{self.cid: self.combo})
+        self.issues.setText(issues_html(self.check(m).get(self.cid, [])))
+
+
+def issues_html(issues):
+    if not issues:
+        return "<span style='color:#3fb950'>No clash found with Star Citizen's binds, the " \
+               "desktop's shortcuts or your other hotkeys.</span>"
+    return "<br>".join(f"<span style='color:{LEVEL_COLORS[i.level]}'><b>{LEVEL_TEXT[i.level]}:</b>"
+                       f"</span> {i.text}" for i in issues)
+
+
+# ---- cargo fleet ---------------------------------------------------------------------
+class FleetDialog(QDialog):
+    """Tick the ships you own that haul cargo (the wiki's list of every
+    ship with a hold, biggest first)."""
+
+    def __init__(self, parent, fleet, flown=()):
+        super().__init__(parent)
+        from .fleet import Catalog, dock_only
+        self.setWindowTitle("Cargo fleet")
+        self.resize(560, 640)
+        self.dock_only = dock_only
+        self.fleet, self.flown = list(fleet), set(flown)
+        self.catalog = Catalog()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Filter, e.g. hull, drake, raft")
+        self.search.textChanged.connect(self._filter)
+        self.list = QListWidget()
+        self.note = _label("")
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.addWidget(_label("The ships you own that haul cargo. On foot the Edge's market shows "
+                             "what each one's best run pays; the cargo fleet hotkeys step "
+                             "through them."))
+        lay.addWidget(self.search)
+        lay.addWidget(self.list, 1)
+        lay.addWidget(self.note)
+        lay.addWidget(buttons)
+        self._fill()
+        if not self.catalog.ships:
+            self._wait = QTimer(self)
+            self._wait.timeout.connect(self._poll)
+            self._wait.start(500)
+
+    def _poll(self):
+        if self.catalog.ships or self.catalog.error:
+            self._wait.stop()
+            self._fill()
+
+    def _fill(self):
+        ticked = set(self.checked()) if self.list.count() else set(self.fleet)
+        self.list.clear()
+        ships = dict(self.catalog.ships)
+        for cls in ticked:
+            ships.setdefault(cls, {"name": cls.replace("_", " "), "scu": 0})
+        for cls, v in sorted(ships.items(), key=lambda kv: (-kv[1]["scu"], kv[1]["name"])):
+            bits = [f"{v['scu']:,} SCU" if v["scu"] else "hold unknown"]
+            if self.dock_only(cls):
+                bits.append("can't land: docking ports only")
+            if cls in self.flown:
+                bits.append("flown")
+            it = QListWidgetItem(f"{v['name']}  —  {', '.join(bits)}   ({cls})")
+            it.setData(Qt.UserRole, cls)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if cls in ticked else Qt.Unchecked)
+            self.list.addItem(it)
+        if not self.catalog.ships:
+            self.note.setText(f"Can't get the ship list from the wiki: {self.catalog.error}"
+                              if self.catalog.error else "Getting the ship list from the "
+                              "Star Citizen wiki…")
+        else:
+            self.note.setText(f"{len(self.catalog.ships)} ships with a cargo hold, from "
+                              "api.star-citizen.wiki.")
+        self._filter(self.search.text())
+
+    def _filter(self, q):
+        q = q.strip().lower()
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            it.setHidden(bool(q) and q not in it.text().lower())
+
+    def checked(self):
+        return [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())
+                if self.list.item(i).checkState() == Qt.Checked]
+
+    def choose(self):
+        return self.checked() if self.exec() == QDialog.Accepted else None
+
+
+# ---- the window ----------------------------------------------------------------------
+class ControlWindow(QMainWindow):
+    def __init__(self, app):
+        super().__init__()
+        self.app = app
+        self.setWindowTitle("StarEdge")
+        self.resize(980, 720)
+        tabs = QTabWidget()
+        tabs.addTab(self._status_tab(), "Status")
+        tabs.addTab(self._hotkeys_tab(), "Hotkeys")
+        tabs.addTab(self._options_tab(), "Options")
+        tabs.addTab(self._log_tab(), "Log")
+        self.setCentralWidget(tabs)
+        self._tray()
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._refresh)
+        self.timer.start(1000)
+        self._refresh()
+
+    # -- tray --
+    def _tray(self):
+        self.tray = None
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        self.tray = QSystemTrayIcon(self.windowIcon() or QIcon(), self)
+        self.tray.setToolTip("StarEdge")
+        menu = QMenu()
+        show = QAction("Show StarEdge", menu)
+        show.triggered.connect(self._show)
+        restart = QAction("Restart", menu)
+        restart.triggered.connect(self.app.restart)
+        quit_ = QAction("Quit", menu)
+        quit_.triggered.connect(self.app.qapp.quit)
+        menu.addActions([show, restart, quit_])
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(
+            lambda r: self._show() if r == QSystemTrayIcon.Trigger else None)
+        self.tray.show()
+        self._tray_menu = menu
+
+    def _show(self):
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def closeEvent(self, ev):
+        if self.tray is not None:
+            ev.ignore()
+            self.hide()
+        else:
+            self.app.qapp.quit()
+
+    # -- status --
+    def _status_tab(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        self.st = {k: _label("") for k in ("telemetry", "game", "edge", "overlay", "hotkeys")}
+        f = QFormLayout()
+        f.addRow("Telemetry", self.st["telemetry"])
+        f.addRow("Game", self.st["game"])
+        f.addRow("Xeneon Edge", self.st["edge"])
+        f.addRow("Overlay", self.st["overlay"])
+        f.addRow("Hotkeys", self.st["hotkeys"])
+        g = QGroupBox("Now")
+        g.setLayout(f)
+        lay.addWidget(g)
+
+        self.setup_box = QVBoxLayout()
+        sg = QGroupBox("Setup")
+        sg.setLayout(self.setup_box)
+        lay.addWidget(sg)
+        self.checks = _label("")
+        self.checks.setTextFormat(Qt.RichText)
+        self.setup_box.addWidget(self.checks)
+        row = QHBoxLayout()
+        self.cfg_btn = QPushButton("Add the telemetry lines to user.cfg")
+        self.cfg_btn.clicked.connect(self._add_cfg)
+        self.launch_btn = QPushButton("Launch Star Citizen")
+        self.launch_btn.clicked.connect(self._launch)
+        row.addWidget(self.cfg_btn)
+        row.addWidget(self.launch_btn)
+        for label, fn in getattr(plat, "setup_actions", lambda: [])():
+            b = QPushButton(label)
+            b.clicked.connect(lambda _=False, fn=fn, label=label: self._run_action(label, fn))
+            row.addWidget(b)
+        row.addStretch(1)
+        self.setup_box.addLayout(row)
+        for note in plat.launch_notes(self.app.settings):
+            self.setup_box.addWidget(_label(note, muted=True))
+
+        row = QHBoxLayout()
+        for text, fn in (("Open log file", lambda: plat.open_path(paths.LOG_FILE)),
+                         ("Open config folder", lambda: plat.open_path(paths.CONFIG_DIR)),
+                         ("Restart", self.app.restart), ("Quit", self.app.qapp.quit)):
+            b = QPushButton(text)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        row.addStretch(1)
+        lay.addLayout(row)
+        lay.addStretch(1)
+        return w
+
+    def _refresh(self):
+        a = self.app
+        s = a.state.snapshot()
+        self.st["telemetry"].setText(f"{s.status}" + (" · receiving" if s.live else ""))
+        game = paths.running_game_channel()
+        self.st["game"].setText(
+            (f"running ({game[1] or '?'})" if game else "not running")
+            + f" · following {a.channel()} · {paths.game_root()}")
+        self.st["edge"].setText(a.edge_note or "—")
+        self.st["overlay"].setText(a.overlay_state())
+        self.st["hotkeys"].setText(a.listener.status)
+        self.launch_btn.setEnabled(game is None)
+        # setup checks
+        ch = a.channel()
+        rows = list(plat.setup_checks(a.settings))
+        miss = gamesetup.user_cfg_missing(ch)
+        rows.append((not miss, f"{ch} user.cfg has the telemetry lines" if not miss else
+                     f"{ch} user.cfg lacks: {', '.join(miss)}"))
+        what, env_miss = gamesetup.launcher_missing()
+        if what:
+            if env_miss is None:
+                rows.append((True, f"{what} is running (its telemetry settings can't be read "
+                                   "here; if no telemetry comes, restart it with Launch)"))
+            else:
+                rows.append((not env_miss, f"{what} has the telemetry settings" if not env_miss
+                             else f"{what} was started without {', '.join(env_miss)}: quit it "
+                                  "completely and use Launch Star Citizen"))
+        self.cfg_btn.setEnabled(bool(miss))
+        self.checks.setText("<br>".join(
+            f"<span style='color:{'#3fb950' if ok else '#d29922'}'>{'✔' if ok else '✖'}</span> {t}"
+            for ok, t in rows))
+
+    def _add_cfg(self):
+        ch = self.app.channel()
+        try:
+            got = gamesetup.add_user_cfg(ch)
+        except OSError as e:
+            QMessageBox.warning(self, "user.cfg", f"Couldn't write {paths.user_cfg(ch)}: {e}")
+            return
+        QMessageBox.information(self, "user.cfg", f"Added to {paths.user_cfg(ch)}:\n"
+                                + "\n".join(got) + "\n\nThe game reads it when it starts.")
+        self._refresh()
+
+    def _launch(self):
+        try:
+            gamesetup.launch()
+        except Exception as e:
+            QMessageBox.warning(self, "Launch Star Citizen", str(e))
+
+    def _run_action(self, label, fn):
+        try:
+            msg = fn()
+        except Exception as e:
+            QMessageBox.warning(self, label, str(e))
+            return
+        if msg:
+            QMessageBox.information(self, label, msg)
+        self._refresh()
+
+    # -- hotkeys --
+    def _hotkeys_tab(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        how = ("StarEdge reads the keyboard beside the game, so Star Citizen gets every key of a "
+               "hotkey too." if plat.HOTKEYS_PASS_THROUGH else
+               "Windows hands a hotkey to StarEdge before the game sees it; the modifier keys "
+               "still reach the game while you hold them.")
+        lay.addWidget(_label(how + " Holding Ctrl or Shift is also a game key (LCtrl: strafe "
+                             "down, LShift: boost), so a ship may twitch while you press a "
+                             "Ctrl+Alt hotkey.", muted=True))
+        self.binds_note = _label("", muted=True)
+        lay.addWidget(self.binds_note)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Command", "Hotkey", "Check"])
+        self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.tree.header().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.tree.itemSelectionChanged.connect(self._hk_details)
+        self.tree.itemDoubleClicked.connect(lambda *_: self._hk_set())
+        lay.addWidget(self.tree, 1)
+        self.hk_detail = _label("")
+        self.hk_detail.setTextFormat(Qt.RichText)
+        self.hk_detail.setMinimumHeight(80)
+        lay.addWidget(self.hk_detail)
+        row = QHBoxLayout()
+        for text, fn in (("Set…", self._hk_set), ("Clear", self._hk_clear),
+                         ("Default", self._hk_default), ("Test", self._hk_test),
+                         ("Reset all to defaults", self._hk_reset)):
+            b = QPushButton(text)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        row.addStretch(1)
+        lay.addLayout(row)
+        self._hk_fill()
+        return w
+
+    def _check(self, mapping):
+        binds, _n = hotkeys.game_binds_for(self.app.channel())
+        return hotkeys.check(mapping, binds, plat.reserved_combos(), plat.HOTKEYS_PASS_THROUGH)
+
+    def _hk_fill(self):
+        mapping = hotkeys.load(force=True)
+        self.mapping = mapping
+        self.results = self._check(mapping)
+        ch = self.app.channel()
+        _binds, n = hotkeys.game_binds_for(ch)
+        self.binds_note.setText(
+            f"Checked against Star Citizen's default keyboard binds and your {n} keyboard "
+            f"rebind(s) in {paths.actionmaps(ch)}." if n else
+            f"Checked against Star Citizen's default keyboard binds (no keyboard rebinds found in "
+            f"{paths.actionmaps(ch)}).")
+        sel = self._hk_selected()
+        self.tree.clear()
+        groups = {}
+        for c in COMMANDS:
+            g = groups.get(c.group)
+            if g is None:
+                g = groups[c.group] = QTreeWidgetItem([c.group])
+                g.setFirstColumnSpanned(True)
+                f = g.font(0)
+                f.setBold(True)
+                g.setFont(0, f)
+                g.setFlags(g.flags() & ~Qt.ItemIsSelectable)
+                self.tree.addTopLevelItem(g)
+            combo = mapping.get(c.id, "")
+            lvl = hotkeys.worst(self.results.get(c.id, []))
+            err = self.app.listener.errors.get(combo) if combo else None
+            it = QTreeWidgetItem([c.label, keynames.display(combo) if combo else "—",
+                                  ("not registered" if err else
+                                   LEVEL_TEXT[lvl] if combo else "")])
+            it.setData(0, Qt.UserRole, c.id)
+            it.setToolTip(0, c.help)
+            color = LEVEL_COLORS["conflict"] if err else LEVEL_COLORS[lvl]
+            if combo:
+                it.setForeground(2, QBrush(QColor(color)))
+            g.addChild(it)
+            if c.id == sel:
+                it.setSelected(True)
+        self.tree.expandAll()
+        self._hk_details()
+
+    def _hk_selected(self):
+        items = self.tree.selectedItems() if hasattr(self, "tree") else []
+        return items[0].data(0, Qt.UserRole) if items else None
+
+    def _hk_details(self):
+        cid = self._hk_selected()
+        if cid is None:
+            self.hk_detail.setText("Pick a command to see its checks. Double-click to set its hotkey.")
+            return
+        combo = self.mapping.get(cid, "")
+        c = BY_ID[cid]
+        head = f"<b>{c.label}</b> — {keynames.display(combo) if combo else 'no hotkey'}"
+        if c.help:
+            head += f"<br><span style='color:#8b949e'>{c.help}</span>"
+        err = self.app.listener.errors.get(combo) if combo else None
+        body = (f"<span style='color:#e5534b'><b>not registered:</b></span> {err}<br>" if err else "")
+        body += issues_html(self.results.get(cid, [])) if combo else ""
+        self.hk_detail.setText(head + "<br>" + body)
+
+    def _save_mapping(self, mapping):
+        try:
+            hotkeys.save(mapping)
+        except OSError as e:
+            QMessageBox.warning(self, "Hotkeys", f"Couldn't save: {e}")
+        self.app.dispatcher.reload_if_changed()
+        self._hk_fill()
+
+    def _hk_set(self):
+        cid = self._hk_selected()
+        if cid is None:
+            return
+        self.app.listener.pause(True)
+        try:
+            dlg = RecordDialog(self, cid, self.mapping, self._check)
+            ok = dlg.exec() == QDialog.Accepted
+        finally:
+            self.app.listener.pause(False)
+        if ok:
+            res = self._check(dict(self.mapping, **{cid: dlg.combo})).get(cid, [])
+            if hotkeys.worst(res) == "conflict":
+                if QMessageBox.question(self, "Hotkey conflict",
+                                        issues_html([i for i in res if i.level == "conflict"])
+                                        .replace("<br>", "\n").replace("<b>", "")
+                                        .replace("</b>", "") + "\n\nUse it anyway?") \
+                        != QMessageBox.Yes:
+                    return
+            self._save_mapping(dict(self.mapping, **{cid: dlg.combo}))
+
+    def _hk_clear(self):
+        cid = self._hk_selected()
+        if cid:
+            self._save_mapping(dict(self.mapping, **{cid: ""}))
+
+    def _hk_default(self):
+        cid = self._hk_selected()
+        if cid:
+            self._save_mapping(dict(self.mapping, **{cid: defaults()[cid]}))
+
+    def _hk_test(self):
+        """Run the command now, as if its hotkey had been pressed."""
+        cid = self._hk_selected()
+        if cid:
+            self.app.dispatcher.run(cid)
+
+    def _hk_reset(self):
+        if QMessageBox.question(self, "Hotkeys", "Put every hotkey back to its default?") \
+                == QMessageBox.Yes:
+            self._save_mapping(defaults())
+
+    # -- options --
+    def _options_tab(self):
+        s = self.app.settings_saved = settings_mod.load()
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        self.opt = {}
+
+        def check(key, text, tip=""):
+            cb = QCheckBox(text)
+            cb.setChecked(bool(s[key]))
+            cb.setToolTip(tip)
+            self.opt[key] = cb
+            return cb
+
+        game = QFormLayout()
+        self.opt["channel"] = QComboBox()
+        self.opt["channel"].addItem("Automatic (the running game, else the last played)", "auto")
+        for ch in paths.channels():
+            self.opt["channel"].addItem(ch, ch)
+        self.opt["channel"].setCurrentIndex(max(0, self.opt["channel"].findData(s["channel"])))
+        game.addRow("Channel", self.opt["channel"])
+        root = QHBoxLayout()
+        self.opt["game_root"] = QLineEdit(s["game_root"])
+        self.opt["game_root"].setPlaceholderText(f"found: {paths.game_root()}")
+        pick = QPushButton("…")
+        pick.clicked.connect(lambda: self._pick_dir(self.opt["game_root"]))
+        root.addWidget(self.opt["game_root"], 1)
+        root.addWidget(pick)
+        game.addRow("Game folder (holds LIVE, PTU)", root)
+        launch_key = "launch_script" if plat.NAME == "linux" else "launcher_exe"
+        self.opt[launch_key] = QLineEdit(s[launch_key])
+        self.opt[launch_key].setPlaceholderText("its usual place")
+        game.addRow("LUG launch script" if plat.NAME == "linux" else "RSI Launcher.exe",
+                    self.opt[launch_key])
+        self.opt["address"] = QLineEdit(s["address"])
+        self.opt["address"].setPlaceholderText("from Game.log, else 127.0.0.1:2942")
+        game.addRow("Telemetry address", self.opt["address"])
+        game.addRow(check("game_log", "Read Game.log (contracts, location, loadout, fleet)"))
+        game.addRow(check("ocr", "Read the game screen with OCR (quantum drive state on LIVE; "
+                                 "needs requirements-ocr.txt)"))
+        game.addRow(check("download", "Cargo sizes and payouts from the Star Citizen wiki"))
+        g = QGroupBox("Star Citizen")
+        g.setLayout(game)
+        lay.addWidget(g)
+
+        edge = QFormLayout()
+        self.opt["edge_screen"] = QComboBox()
+        self.opt["edge_screen"].addItem("Automatic (find the Xeneon Edge)", "")
+        for sc in self.app.qapp.screens():
+            g2 = sc.geometry()
+            self.opt["edge_screen"].addItem(f"{sc.name()}  {sc.model()}  {g2.width()}x{g2.height()}",
+                                            sc.name())
+        self.opt["edge_screen"].setCurrentIndex(max(0, self.opt["edge_screen"].findData(s["edge_screen"])))
+        edge.addRow("Screen", self.opt["edge_screen"])
+        edge.addRow(check("edge_window", "No Edge found: show its pages in a window"))
+        edge.addRow(check("uex", "Cargo market from UEX (on foot, mining and salvage prices)"))
+        fleet_btn = QPushButton()
+        fleet_btn.clicked.connect(lambda: self._edit_fleet(fleet_btn))
+        self._fleet_text(fleet_btn)
+        edge.addRow("Cargo fleet", fleet_btn)
+        g = QGroupBox("Xeneon Edge")
+        g.setLayout(edge)
+        lay.addWidget(g)
+
+        ov = QFormLayout()
+        ov.addRow(check("overlay", "Contract route and server panels over the game"))
+        self.opt["overlay_corner"] = QComboBox()
+        for c in settings_mod.CORNERS:
+            self.opt["overlay_corner"].addItem(c, c)
+        self.opt["overlay_corner"].setCurrentIndex(self.opt["overlay_corner"].findData(s["overlay_corner"]))
+        ov.addRow("Route panel corner", self.opt["overlay_corner"])
+        ov.addRow(_label("Over the game in borderless windowed mode (not exclusive fullscreen).",
+                         muted=True))
+        g = QGroupBox("Overlay")
+        g.setLayout(ov)
+        lay.addWidget(g)
+
+        misc = QFormLayout()
+        misc.addRow(check("hotkeys", "Listen for hotkeys"))
+        misc.addRow(check("start_hidden", "Start in the tray (no window)"))
+        misc.addRow(check("verbose", "Verbose log"))
+        g = QGroupBox("App")
+        g.setLayout(misc)
+        lay.addWidget(g)
+        lay.addWidget(self._night_box())
+
+        row = QHBoxLayout()
+        save = QPushButton("Save and restart")
+        save.clicked.connect(lambda: self._save_options(restart=True))
+        save_only = QPushButton("Save")
+        save_only.clicked.connect(lambda: self._save_options(restart=False))
+        row.addStretch(1)
+        row.addWidget(save_only)
+        row.addWidget(save)
+        lay.addLayout(row)
+        lay.addStretch(1)
+        from PySide6.QtWidgets import QScrollArea
+        sa = QScrollArea()
+        sa.setWidgetResizable(True)
+        sa.setWidget(w)
+        return sa
+
+    def _pick_dir(self, edit):
+        d = QFileDialog.getExistingDirectory(self, "Star Citizen folder (holds LIVE, PTU)",
+                                             edit.text() or str(paths.game_root()))
+        if d:
+            edit.setText(d)
+
+    def _save_options(self, restart):
+        s = dict(self.app.settings_saved)
+        for k, w in self.opt.items():
+            if isinstance(w, QCheckBox):
+                s[k] = w.isChecked()
+            elif isinstance(w, QComboBox):
+                s[k] = w.currentData()
+            elif isinstance(w, QLineEdit):
+                s[k] = w.text().strip()
+        try:
+            settings_mod.save(s)
+        except OSError as e:
+            QMessageBox.warning(self, "Options", f"Couldn't save: {e}")
+            return
+        self.app.settings_saved = s
+        if restart:
+            self.app.restart()
+
+    def _fleet_text(self, btn):
+        from .plan import MissionPrefs
+        n = len(MissionPrefs().fleet)
+        btn.setText(f"{n} ship{'s' if n != 1 else ''}…" if n else "Choose ships…")
+
+    def _edit_fleet(self, btn):
+        from .plan import MissionPrefs
+        prefs = MissionPrefs()
+        got = FleetDialog(self, prefs.fleet, set(prefs.cargo)).choose()
+        if got is not None:
+            prefs.set_fleet(got)
+            self._fleet_text(btn)
+
+    NIGHT_MODES = (("off", "Off"), ("on", "On"), ("schedule", "On a schedule"))
+
+    def _night_box(self):
+        st = night.load()
+        self.night_mode = QComboBox()
+        for key, name in self.NIGHT_MODES:
+            self.night_mode.addItem(name, key)
+        self.night_mode.setCurrentIndex(max(0, self.night_mode.findData(st["mode"])))
+        self.night_color = QComboBox()
+        for c in night.COLORS:
+            self.night_color.addItem(c.title(), c)
+        self.night_color.setCurrentIndex(max(0, self.night_color.findData(st["color"])))
+        self.night_shades = dict(st["colors"])
+        self.night_shade = QPushButton("Shade…")
+        self.night_shade.clicked.connect(self._pick_shade)
+        reset = QPushButton("Default")
+        reset.clicked.connect(self._reset_shade)
+        self.night_start, self.night_end = QTimeEdit(), QTimeEdit()
+        for w, v in ((self.night_start, st["start"]), (self.night_end, st["end"])):
+            w.setDisplayFormat("HH:mm")
+            w.setTime(QTime.fromString(v, "HH:mm"))
+            w.timeChanged.connect(self._save_night)
+        self.night_mode.currentIndexChanged.connect(self._save_night)
+        self.night_color.currentIndexChanged.connect(self._save_night)
+        colour = QHBoxLayout()
+        colour.addWidget(self.night_color, 1)
+        colour.addWidget(self.night_shade)
+        colour.addWidget(reset)
+        hours = QHBoxLayout()
+        hours.addWidget(self.night_start)
+        hours.addWidget(QLabel("to"))
+        hours.addWidget(self.night_end)
+        hours.addStretch(1)
+        self.night_now = QLabel()
+        f = QFormLayout()
+        f.addRow("Night lighting", self.night_mode)
+        f.addRow("Colour", colour)
+        f.addRow("On from", hours)
+        f.addRow("", self.night_now)
+        g = QGroupBox("Night lighting on the Edge (applied at once)")
+        g.setLayout(f)
+        self._night_ui()
+        return g
+
+    def _night_settings(self):
+        return {"mode": self.night_mode.currentData(), "color": self.night_color.currentData(),
+                "start": self.night_start.time().toString("HH:mm"),
+                "end": self.night_end.time().toString("HH:mm"),
+                "colors": dict(self.night_shades)}
+
+    def _save_night(self):
+        try:
+            night.save(self._night_settings())
+        except OSError as e:
+            QMessageBox.warning(self, "Night lighting", f"Couldn't save: {e}")
+        self._night_ui()
+
+    def _pick_shade(self):
+        c = self.night_color.currentData()
+        got = QColorDialog.getColor(QColor(self.night_shades[c]), self, f"Night lighting: {c.title()}")
+        if got.isValid():
+            self.night_shades[c] = got.name()
+            self._save_night()
+
+    def _reset_shade(self):
+        c = self.night_color.currentData()
+        self.night_shades[c] = night.DEFAULT_COLORS[c]
+        self._save_night()
+
+    def _night_ui(self):
+        st = self._night_settings()
+        shade = st["colors"][st["color"]]
+        self.night_shade.setStyleSheet(f"QPushButton {{ background: {shade}; color: #000; }}")
+        sched = st["mode"] == "schedule"
+        self.night_start.setEnabled(sched)
+        self.night_end.setEnabled(sched)
+        on = night.tint(settings=night._clean(st)) is not None
+        self.night_now.setText("Night lighting now" if on else "Day lighting now")
+
+    # -- log --
+    def _log_tab(self):
+        from .app import RING
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        row = QHBoxLayout()
+        self.log_filter = QComboBox()
+        self.log_filter.addItem("Everything", logging.DEBUG)
+        self.log_filter.addItem("Warnings and errors", logging.WARNING)
+        self.log_filter.currentIndexChanged.connect(self._log_rerender)
+        row.addWidget(QLabel("Show"))
+        row.addWidget(self.log_filter)
+        row.addStretch(1)
+        row.addWidget(_label(str(paths.LOG_FILE), wrap=False, muted=True))
+        lay.addLayout(row)
+        self.log_view = QPlainTextEdit()
+        self.log_view.setReadOnly(True)
+        self.log_view.setMaximumBlockCount(5000)
+        self.log_view.setStyleSheet("font-family: monospace;")
+        lay.addWidget(self.log_view, 1)
+        self._pending = []
+        RING.listeners.append(lambda lvl, text: self._pending.append((lvl, text)))
+        t = QTimer(self)
+        t.timeout.connect(self._log_flush)
+        t.start(300)
+        self._log_rerender()
+        return w
+
+    def _log_line(self, lvl, text):
+        if lvl < self.log_filter.currentData():
+            return
+        color = "#e5534b" if lvl >= logging.ERROR else "#d29922" if lvl >= logging.WARNING \
+            else "#8b949e" if lvl < logging.INFO else None
+        esc = text.replace("&", "&amp;").replace("<", "&lt;")
+        self.log_view.appendHtml(f"<span style='color:{color}'>{esc}</span>" if color else esc)
+
+    def _log_flush(self):
+        items, self._pending = self._pending, []
+        for lvl, text in items:
+            self._log_line(lvl, text)
+
+    def _log_rerender(self):
+        from .app import RING
+        self.log_view.clear()
+        self._pending = []
+        for lvl, text in list(RING.lines):
+            self._log_line(lvl, text)
