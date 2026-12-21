@@ -87,10 +87,18 @@ def parse_args(argv):
     ap.add_argument("--channel", help="game channel: auto, LIVE, PTU, ...")
     ap.add_argument("--game-root", help="Star Citizen's folder (the one holding LIVE, PTU)")
     ap.add_argument("--address", help="telemetry host:port")
-    ap.add_argument("--edge-screen", help="the Edge's screen by name, e.g. DP-5")
-    ap.add_argument("--edge-window", action="store_true",
-                    help="no Edge connected: show its pages in a window")
-    ap.add_argument("--no-edge", action="store_true", help="don't use the Edge")
+    ap.add_argument("--display", help="where the Edge's pages go: auto (the Xeneon Edge), "
+                                      "a monitor's name (a bar on it), window, off")
+    ap.add_argument("--edge-screen", dest="display", help=argparse.SUPPRESS)
+    ap.add_argument("--edge-window", action="store_const", const="window", dest="display",
+                    help="its pages in an ordinary window (same as --display window)")
+    ap.add_argument("--no-edge", action="store_const", const="off", dest="display",
+                    help="no Edge display (same as --display off)")
+    ap.add_argument("--rotation", choices=("auto", "0", "90", "180", "270"), help="bar rotation")
+    ap.add_argument("--dock", choices=("top", "bottom", "center", "left", "right"),
+                    help="bar position on its monitor")
+    ap.add_argument("--background", choices=("black", "desktop"),
+                    help="the rest of the bar's monitor: black, or the desktop")
     ap.add_argument("--no-uex", action="store_true", help="no UEX cargo market")
     ap.add_argument("--no-download", action="store_true", help="nothing from the Star Citizen wiki")
     ap.add_argument("--no-log", action="store_true", help="don't read Game.log extras")
@@ -113,10 +121,14 @@ def effective(args):
         s["game_root"] = args.game_root
     if args.address:
         s["address"] = args.address
-    if args.edge_screen:
-        s["edge_screen"] = args.edge_screen
-    if args.edge_window:
-        s["edge_window"] = True
+    if args.display:
+        s["display"] = args.display
+    if args.rotation:
+        s["bar_rotation"] = args.rotation
+    if args.dock:
+        s["bar_dock"] = args.dock
+    if args.background:
+        s["bar_background"] = args.background
     if args.no_uex:
         s["uex"] = False
     if args.no_download:
@@ -220,21 +232,15 @@ class App:
 
     # -- the Edge --
     def _start_edge(self):
+        """The Edge's pages: on the Edge, as a bar on another monitor, in a
+        window, or nowhere (bar.py); the overlay and hotkeys work either way."""
         s = self.settings
-        if self.args.no_edge:
-            self.edge_note = "off (--no-edge)"
+        from . import bar
+        placement, windowed, self.edge_note = bar.resolve(self.qapp, s)
+        log.info("edge: %s", self.edge_note)
+        if placement is None and not windowed:
             return
         from . import edge as edgemod
-        screen = edgemod.find_screen(self.qapp, s["edge_screen"] or None)
-        windowed = False
-        if screen is None:
-            names = ", ".join(f"{x.name()} {x.model()} {x.size().width()}x{x.size().height()}"
-                              for x in self.qapp.screens())
-            if not s["edge_window"]:
-                self.edge_note = "no Xeneon Edge found (screens: " + names + ")"
-                log.warning("edge: %s", self.edge_note)
-                return
-            screen, windowed = self.qapp.primaryScreen(), True
         uex = catalog = None
         if s["uex"]:
             from .fleet import Catalog
@@ -242,12 +248,9 @@ class App:
             uex = UexTrade()
             catalog = Catalog(fetch=s["download"])
         from .items import Items
-        self.edge = edgemod.EdgeWindow(self.state, screen, uex, catalog,
-                                       Items(enabled=s["download"]), windowed=windowed)
-        g = screen.geometry()
-        self.edge_note = (f"in a window on {screen.name()}" if windowed else
-                          f"{screen.name()} ({screen.model() or '?'}, {g.width()}x{g.height()})")
-        log.info("edge: %s", self.edge_note)
+        self.edge = edgemod.EdgeWindow(self.state, placement, uex, catalog,
+                                       Items(enabled=s["download"]), windowed=bool(windowed),
+                                       screen=self.qapp.primaryScreen())
 
     # -- the overlay --
     def _start_overlay(self):
@@ -348,6 +351,8 @@ def main(argv=None):
         if copied:
             log.info("brought over sc-deck's settings: %s", ", ".join(copied))
 
+    if hasattr(plat, "app_qpa") and plat.app_qpa(s):
+        os.environ.setdefault("QT_QPA_PLATFORM", plat.app_qpa(s))
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
     qapp = QApplication(["StarEdge"])

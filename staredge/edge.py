@@ -2850,12 +2850,19 @@ def find_screen(app, name=None):
 
 
 class EdgeWindow(QWidget):
-    """Full screen on the Edge, never taking focus; or, `windowed`, an
-    ordinary window of the Edge's shape (no Edge connected, or to try it)."""
+    """The Edge's pages on screen. With a bar.Placement: full screen on the
+    Edge, or a bar on another monitor (turned, docked, the rest blacked out
+    or left to the desktop), never taking focus. Without one (`windowed`):
+    an ordinary window of the Edge's shape."""
 
-    def __init__(self, state, screen, uex=None, catalog=None, items=None, windowed=False):
+    def __init__(self, state, placement=None, uex=None, catalog=None, items=None,
+                 windowed=False, screen=None):
+        self.pl = placement
+        windowed = windowed or placement is None
         flags = (Qt.Window if windowed else
                  Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowStaysOnTopHint)
+        if placement is not None and placement.background == "desktop" and not placement.edge:
+            flags |= Qt.Tool                # a panel: no taskbar entry
         super().__init__(None, flags)
         self.state = state
         self.view = View(uex, catalog, items)
@@ -2865,18 +2872,29 @@ class EdgeWindow(QWidget):
         if not windowed:
             self.setAttribute(Qt.WA_ShowWithoutActivating)
             self.setFocusPolicy(Qt.NoFocus)
-            self.setCursor(Qt.BlankCursor)
+            if placement.edge:
+                self.setCursor(Qt.BlankCursor)
         self.create()
-        self.windowHandle().setScreen(screen)
+        self.windowHandle().setScreen(placement.screen if placement else screen)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.timer.start(1000 // IDLE_FPS)
+        self.reserved = False
         if windowed:
             self.resize(W // 2, H // 2)
             self.show()
-        else:
-            self.setGeometry(screen.geometry())
+        elif placement.window == placement.screen.geometry():
+            self.setGeometry(placement.window)
             self.showFullScreen()
+        else:                       # a bar, the desktop kept round it
+            self.setGeometry(placement.window)
+            from . import platform as plat
+            if hasattr(plat, "reserve_bar") and placement.dock != "center":
+                try:      # before showing: window managers take panels as they map
+                    self.reserved = plat.reserve_bar(self, placement.dock)
+                except Exception as e:
+                    log.warning("bar: can't reserve its strip of the screen: %s", e)
+            self.show()
 
     def tick(self):
         self.view.update(self.state.snapshot())
@@ -2885,10 +2903,20 @@ class EdgeWindow(QWidget):
             self.timer.setInterval(want)
         self.update()
 
+    def _bar(self):
+        """(transform from the bar's own coordinates, length, thickness)."""
+        if self.pl is None:
+            from PySide6.QtGui import QTransform
+            return QTransform(), self.width(), self.height()
+        return self.pl.transform(), int(round(self.pl.length)), int(round(self.pl.thickness))
+
     def paintEvent(self, _ev):
         tint = night.current()
         p = QPainter(self)
-        w, h = self.width(), self.height()
+        if self.pl is not None and self.pl.background == "black":
+            p.fillRect(self.rect(), Qt.black)
+        tr, w, h = self._bar()
+        p.setTransform(tr)
         if tint is None:
             paint(p, w, h, self.view)
         else:                       # drawn, then lit like a cockpit at night
@@ -2897,10 +2925,24 @@ class EdgeWindow(QWidget):
 
     def mousePressEvent(self, ev):
         """A touch (Qt turns touches into mouse presses): buttons on the board."""
-        x, y = to_design(self.width(), self.height(), ev.position().x(), ev.position().y())
-        if self.view.touch(x, y):
+        tr, w, h = self._bar()
+        x, y = ev.position().x(), ev.position().y()
+        if self.pl is not None:
+            x, y = self.pl.to_bar(x, y)
+        x, y = to_design(w, h, x, y)
+        if 0 <= x <= W and 0 <= y <= H and self.view.touch(x, y):
             self.tick()
         ev.accept()
+
+    def closeEvent(self, ev):
+        if self.reserved:
+            from . import platform as plat
+            try:
+                plat.release_bar(self)
+            except Exception:
+                pass
+            self.reserved = False
+        super().closeEvent(ev)
 
 
 class EdgeDisplay:
@@ -2922,24 +2964,16 @@ class EdgeDisplay:
 
 
 def open_display(state, screen_name=None, log=None, uex=None, catalog=None, items=None):
-    """An EdgeDisplay on the Edge, or None when it isn't connected (or there's
-    no graphical session)."""
-    if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
-        return None
+    """An EdgeDisplay on the Edge (or on screen_name as a bar), or None."""
     app = QApplication.instance() or QApplication(["StarEdge"])
     app.setQuitOnLastWindowClosed(False)
-    screen = find_screen(app, screen_name)
-    if screen is None:
-        if log:
-            log.info("edge: no Xeneon Edge screen (screens: %s)",
-                     ", ".join(f"{s.name()} {s.model()} {s.size().width()}x{s.size().height()}"
-                               for s in app.screens()))
-        return None
+    from . import bar
+    pl, _w, note = bar.resolve(app, {"display": screen_name or "auto"})
     if log:
-        g = screen.geometry()
-        log.info("edge: flight instruments on %s (%s, %dx%d at %d,%d)", screen.name(),
-                 screen.model() or "?", g.width(), g.height(), g.x(), g.y())
-    return EdgeDisplay(app, EdgeWindow(state, screen, uex, catalog, items))
+        log.info("edge: %s", note)
+    if pl is None:
+        return None
+    return EdgeDisplay(app, EdgeWindow(state, pl, uex, catalog, items))
 
 
 # ---- standalone ---------------------------------------------------------------

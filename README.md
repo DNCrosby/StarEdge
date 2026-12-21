@@ -45,6 +45,12 @@ on `windows11`.
   Until you pick, the Edge picks: the ship's job seated (MINING in a
   Prospector, MOLE, Golem…, SALVAGE in a Vulture, Reclaimer, Fortune, else
   FLIGHT), the market on foot. Each side keeps its own pick.
+- **Where:** the Xeneon Edge when it's connected, or a **bar on any
+  monitor** you pick: the Edge's 32:9 shape across the monitor's whole
+  width (or height), docked top / bottom / left / right / centre, turned 0,
+  90, 180 or 270°, the rest of the monitor blacked out or left to the
+  desktop (Options > Xeneon Edge; `staredge/bar.py`). With neither, the
+  overlay and hotkeys still work.
 - **Overlay** over the game (borderless windowed): the contract route panel
   and the server health panel. On Linux an X11 window, on Windows a topmost
   click-through window; both follow the game window.
@@ -128,7 +134,9 @@ isn't in git).
 ```
 staredge                 live: telemetry, the Edge, the overlay, hotkeys
 staredge --demo          synthetic telemetry, no game needed
-staredge --edge-window   no Edge connected: its pages in an ordinary window
+staredge --edge-window   its pages in an ordinary window (to try them)
+staredge --display DP-2 --rotation 90 --dock right --background desktop
+                         a bar on that monitor
 staredge --hidden        start in the tray
 staredge --help          everything else (each option overrides settings.json once)
 python -m staredge.edge --preview out.png --at 32   # draw the Edge once from demo data
@@ -160,6 +168,7 @@ night lighting, maps, OCR regions) and caches, if there are any.
 | `commands.py` | what hotkeys do (add one here) |
 | `hotkeys.py`, `keynames.py`, `scbinds.py` | hotkey file, combos, the checks, Star Citizen's binds |
 | `edge.py`, `edge_pages.py`, `edgectl.py`, `ledfont.py`, `night.py` | the Edge |
+| `bar.py` | which display, and the bar's place, size and rotation |
 | `overlay.py`, `serverhud.py` | the overlay and the file that drives it |
 | `telemetry.py`, `protos.py`, `state.py`, `situation.py`, `demo.py` | telemetry |
 | `gamelog.py`, `missions.py`, `plan.py`, `starmap.py`, `contractinfo.py`, `loadout.py` | Game.log, contracts and the route |
