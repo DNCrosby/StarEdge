@@ -413,36 +413,36 @@ class LogFollower(threading.Thread):
         self._stop.set()
 
     def run(self):
-        f = inode = None
+        # Opened, read and closed on every poll: on Windows a file held open
+        # can't be moved, and the game moves Game.log to logbackups/ when it
+        # starts. Read as bytes from the last position (text-mode positions
+        # aren't byte offsets on Windows); lines lose their \r.
+        ident = None
         pos = 0
-        buf = ""
+        buf = b""
         while not self._stop.is_set():
             try:
                 path = str(self.where())
                 if path != self.path:           # switched channel
-                    if f:
-                        f.close()
-                    f, self.path = None, path
+                    self.path, ident = path, None
                 st = os.stat(self.path)
-                if f is None or st.st_ino != inode or st.st_size < pos:
-                    if f:
-                        f.close()
-                    f = open(self.path, "r", errors="replace")
-                    inode, pos, buf = st.st_ino, 0, ""
+                new_ident = (st.st_ino, st.st_dev) if st.st_ino else None
+                if ident is None or new_ident != ident or st.st_size < pos:
+                    ident, pos, buf = new_ident or ("size", st.st_size), 0, b""
                     self.extras.reset()
                     log.info("following %s", self.path)
-                chunk = f.read()
-                if chunk:
-                    pos = f.tell()
-                    lines = (buf + chunk).split("\n")
+                if st.st_size > pos:
+                    with open(self.path, "rb") as f:
+                        f.seek(pos)
+                        chunk = f.read()
+                    pos += len(chunk)
+                    lines = (buf + chunk).split(b"\n")
                     buf = lines.pop()
                     for line in lines:
-                        self.extras.feed(line)
+                        self.extras.feed(line.rstrip(b"\r").decode("utf-8", errors="replace"))
                 self.extras.ok = True
             except FileNotFoundError:
-                if f:
-                    f.close()
-                    f = None
+                ident = None
             except Exception:
                 log.exception("reading Game.log failed")
             self._stop.wait(self.poll)

@@ -2843,8 +2843,8 @@ def find_screen(app, name=None):
         if "xeneon" in f"{sc.manufacturer()} {sc.model()} {sc.name()}".lower():
             return sc
     for sc in screens:      # model names aren't always reported (some Wayland setups)
-        g = sc.size()
-        if (g.width(), g.height()) in ((2560, 720), (720, 2560)):
+        g, k = sc.size(), sc.devicePixelRatio()     # Windows scaling: logical size
+        if (round(g.width() * k), round(g.height() * k)) in ((2560, 720), (720, 2560)):
             return sc
     return None
 
