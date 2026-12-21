@@ -93,6 +93,9 @@ def flash(title, detail="", level="info"):
     level: info (blue), on (green), off (grey), warn (amber)."""
     global toast
     toast = (title, detail, level, time.monotonic())
+    if not active:
+        import logging
+        logging.getLogger(__name__).info("(no Edge display) %s %s", title, detail)
 
 
 def current_toast(now=None):

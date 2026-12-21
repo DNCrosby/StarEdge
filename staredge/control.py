@@ -543,15 +543,46 @@ class ControlWindow(QMainWindow):
         lay.addWidget(g)
 
         edge = QFormLayout()
-        self.opt["edge_screen"] = QComboBox()
-        self.opt["edge_screen"].addItem("Automatic (find the Xeneon Edge)", "")
+        self.opt["display"] = QComboBox()
+        self.opt["display"].addItem("Automatic: the Xeneon Edge when connected, else none", "auto")
         for sc in self.app.qapp.screens():
             g2 = sc.geometry()
-            self.opt["edge_screen"].addItem(f"{sc.name()}  {sc.model()}  {g2.width()}x{g2.height()}",
-                                            sc.name())
-        self.opt["edge_screen"].setCurrentIndex(max(0, self.opt["edge_screen"].findData(s["edge_screen"])))
-        edge.addRow("Screen", self.opt["edge_screen"])
-        edge.addRow(check("edge_window", "No Edge found: show its pages in a window"))
+            k = sc.devicePixelRatio()
+            self.opt["display"].addItem(
+                f"Bar on {sc.name()}  {sc.manufacturer()} {sc.model()}  "
+                f"{round(g2.width() * k)}x{round(g2.height() * k)}"
+                + ("  (primary)" if sc == self.app.qapp.primaryScreen() else ""), sc.name())
+        self.opt["display"].addItem("In a window (to try it)", "window")
+        self.opt["display"].addItem("None: the overlay and hotkeys only", "off")
+        i = self.opt["display"].findData(s["display"])
+        if i < 0:                       # a monitor that isn't connected now
+            self.opt["display"].addItem(f"Bar on {s['display']} (not connected)", s["display"])
+            i = self.opt["display"].count() - 1
+        self.opt["display"].setCurrentIndex(i)
+        edge.addRow("Show the Edge's pages", self.opt["display"])
+        self.opt["bar_rotation"] = QComboBox()
+        for v, text in (("auto", "Automatic (portrait monitor: 90°)"), ("0", "0°"),
+                        ("90", "90° (clockwise)"), ("180", "180°"), ("270", "270°")):
+            self.opt["bar_rotation"].addItem(text, v)
+        self.opt["bar_rotation"].setCurrentIndex(max(0, self.opt["bar_rotation"].findData(s["bar_rotation"])))
+        edge.addRow("Rotation", self.opt["bar_rotation"])
+        self.opt["bar_dock"] = QComboBox()
+        for v, text in (("bottom", "Bottom (level bar)"), ("top", "Top (level bar)"),
+                        ("left", "Left (standing bar: 90° / 270°)"),
+                        ("right", "Right (standing bar: 90° / 270°)"), ("center", "Centre")):
+            self.opt["bar_dock"].addItem(text, v)
+        self.opt["bar_dock"].setCurrentIndex(max(0, self.opt["bar_dock"].findData(s["bar_dock"])))
+        edge.addRow("Dock to", self.opt["bar_dock"])
+        self.opt["bar_background"] = QComboBox()
+        self.opt["bar_background"].addItem("Black out the rest of the monitor", "black")
+        self.opt["bar_background"].addItem("Keep the desktop for other windows", "desktop")
+        self.opt["bar_background"].setCurrentIndex(max(0, self.opt["bar_background"].findData(s["bar_background"])))
+        edge.addRow("Rest of the monitor", self.opt["bar_background"])
+        self.bar_note = _label("", muted=True)
+        edge.addRow("", self.bar_note)
+        for key in ("display", "bar_rotation", "bar_dock", "bar_background"):
+            self.opt[key].currentIndexChanged.connect(self._bar_ui)
+        self._bar_ui()
         edge.addRow(check("uex", "Cargo market from UEX (on foot, mining and salvage prices)"))
         fleet_btn = QPushButton()
         fleet_btn.clicked.connect(lambda: self._edit_fleet(fleet_btn))
@@ -598,6 +629,31 @@ class ControlWindow(QMainWindow):
         sa.setWidgetResizable(True)
         sa.setWidget(w)
         return sa
+
+    def _bar_ui(self):
+        """Bar options only for a monitor; say what the bar will be."""
+        from . import bar
+        d = self.opt["display"].currentData()
+        is_bar = d not in ("auto", "window", "off")
+        for key in ("bar_dock", "bar_background"):
+            self.opt[key].setEnabled(is_bar)
+        self.opt["bar_rotation"].setEnabled(d not in ("window", "off"))
+        sc = bar.screen_named(self.app.qapp, d) if is_bar else None
+        if sc is None:
+            self.bar_note.setText("The Edge fills its screen; turn it if it's mounted standing."
+                                  if d == "auto" else "")
+            return
+        p = bar.place(sc, bar.rotation_for(sc, self.opt["bar_rotation"].currentData()),
+                      self.opt["bar_dock"].currentData(), self.opt["bar_background"].currentData())
+        k = sc.devicePixelRatio()
+        self.bar_note.setText(
+            f"A {round(p.length * k)}x{round(p.thickness * k)} bar (the Edge's 32:9), "
+            f"{p.dock}, turned {p.rotation}°. "
+            + ("" if p.dock == self.opt["bar_dock"].currentData() else
+               f"({self.opt['bar_dock'].currentText()} doesn't suit this rotation: centred.) ")
+            + ("Other windows keep the rest of the monitor"
+               + (" and stay clear of the bar." if p.dock != "center" and plat.NAME == "windows"
+                  else ".") if p.background == "desktop" else ""))
 
     def _pick_dir(self, edit):
         d = QFileDialog.getExistingDirectory(self, "Star Citizen folder (holds LIVE, PTU)",

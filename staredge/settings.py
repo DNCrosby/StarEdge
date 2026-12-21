@@ -17,8 +17,10 @@ CORNERS = ("top-right", "top-left", "bottom-right", "bottom-left")
 DEFAULTS = {
     "channel": "auto",          # auto: the running game's, else the last played; or LIVE, PTU...
     "game_root": "",            # the folder holding LIVE, PTU ("": found)
-    "edge_screen": "",          # the screen's name ("": find the Xeneon Edge)
-    "edge_window": False,       # no Edge: show its pages in a window anyway
+    "display": "auto",          # auto (the Xeneon Edge), a monitor's name (a bar), window, off
+    "bar_rotation": "auto",     # auto, 0, 90, 180, 270 (degrees clockwise)
+    "bar_dock": "bottom",       # top / bottom / center (level), left / right / center (standing)
+    "bar_background": "black",  # black: the rest of the monitor blacked out; desktop: kept
     "uex": True,                # the UEX cargo market on foot
     "download": True,           # cargo sizes and payouts from the Star Citizen wiki
     "game_log": True,           # Game.log extras: contracts, location, loadout...
@@ -47,6 +49,15 @@ def load():
         for k, v in data.items():
             if k in DEFAULTS and isinstance(v, type(DEFAULTS[k])):
                 out[k] = v
+    from .bar import BACKGROUNDS, DOCKS, ROTATIONS
+    for k, ok in (("bar_rotation", ROTATIONS), ("bar_dock", DOCKS), ("bar_background", BACKGROUNDS)):
+        if out[k] not in ok:
+            out[k] = DEFAULTS[k]
+    if isinstance(data, dict) and "display" not in data:      # older settings
+        if data.get("edge_screen"):
+            out["display"] = data["edge_screen"]
+        elif data.get("edge_window"):
+            out["display"] = "window"
     if out["overlay_corner"] not in CORNERS:
         out["overlay_corner"] = DEFAULTS["overlay_corner"]
     return out
