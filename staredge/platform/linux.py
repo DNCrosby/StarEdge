@@ -444,6 +444,63 @@ def place_window(widget, x, y):
     widget.move(int(x), int(y))
 
 
+def app_qpa(settings):
+    """A bar that keeps the desktop round it must sit at an exact place on
+    its monitor and hold that strip; Wayland doesn't let a window place
+    itself, so the app runs on XWayland then (as the overlay always does)."""
+    d = settings.get("display", "auto")
+    if (d not in ("auto", "window", "off") and settings.get("bar_background") == "desktop"
+            and os.environ.get("WAYLAND_DISPLAY") and os.environ.get("DISPLAY")):
+        return "xcb"
+    return None
+
+
+def _xwin(widget):
+    from Xlib import display
+    d = display.Display()
+    return d, d.create_resource_object("window", int(widget.winId()))
+
+
+def reserve_bar(widget, dock):
+    """Mark the bar a dock panel with a strut on its side (EWMH), so the
+    window manager keeps other windows out of its strip and above them it
+    stays. X11 / XWayland only (app_qpa); on Wayland it just stays on top."""
+    if os.environ.get("QT_QPA_PLATFORM", "") != "xcb" and os.environ.get("WAYLAND_DISPLAY"):
+        log.info("bar: on Wayland other windows may go under the bar")
+        return False
+    from Xlib import X, Xatom
+    d, w = _xwin(widget)
+    k = widget.devicePixelRatioF()
+    g = widget.geometry()
+    x, y = round(g.x() * k), round(g.y() * k)
+    ww, hh = round(g.width() * k), round(g.height() * k)
+    root = d.screen().root.get_geometry()
+    rw, rh = root.width, root.height
+    strut = [0] * 12
+    if dock == "top":
+        strut[2], strut[8], strut[9] = y + hh, x, x + ww - 1
+    elif dock == "bottom":
+        strut[3], strut[10], strut[11] = rh - y, x, x + ww - 1
+    elif dock == "left":
+        strut[0], strut[4], strut[5] = x + ww, y, y + hh - 1
+    elif dock == "right":
+        strut[1], strut[6], strut[7] = rw - x, y, y + hh - 1
+    else:
+        return False
+    w.change_property(d.intern_atom("_NET_WM_WINDOW_TYPE"), Xatom.ATOM, 32,
+                      [d.intern_atom("_NET_WM_WINDOW_TYPE_DOCK")])
+    w.change_property(d.intern_atom("_NET_WM_STRUT_PARTIAL"), Xatom.CARDINAL, 32, strut)
+    w.change_property(d.intern_atom("_NET_WM_STRUT"), Xatom.CARDINAL, 32, strut[:4])
+    d.flush()
+    log.info("bar: holds the %s strip (%d px)", dock, max(strut[:4]))
+    return True
+
+
+def release_bar(widget):
+    """The window manager drops the strut with the window."""
+    return None
+
+
 def find_nerd_font():
     for q in ("Symbols Nerd Font", "JetBrainsMono Nerd Font Propo", "Nerd Font"):
         try:

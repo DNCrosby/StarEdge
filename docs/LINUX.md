@@ -87,6 +87,16 @@ finds it by its model name (`XENEON EDGE`), else by its 2560×720 size, or use
 the screen picked under Options. The window never takes keyboard focus, even
 when touched.
 
+## A bar on another monitor
+
+Options > Xeneon Edge > *Show the Edge's pages* can put them on any monitor
+as a bar (see the README). With *Keep the desktop for other windows*, Wayland
+doesn't let a window put itself at an exact place, so StarEdge then runs on
+XWayland (as the overlay always does) and marks the bar as a dock panel with
+a strut: KDE Plasma keeps maximized windows clear of its strip, like a
+taskbar. *Black out the rest* runs full screen on that monitor and works on
+Wayland as is.
+
 ## Coming from sc-deck
 
 The first run copies sc-deck's settings (`~/.config/sc-deck`: fleet and
