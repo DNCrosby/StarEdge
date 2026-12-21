@@ -1,0 +1,2 @@
+-r requirements.txt
+# Nothing else: the Windows backend uses ctypes, and Pillow's ImageGrab for OCR.

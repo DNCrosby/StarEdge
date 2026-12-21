@@ -407,6 +407,99 @@ def place_window(widget, x, y):
     user32.SetWindowPos(hwnd, HWND_TOPMOST, int(x), int(y), 0, 0, SWP_NOSIZE | SWP_NOACTIVATE)
 
 
+# ---- a bar that keeps the desktop: an AppBar, like the taskbar ------------------------
+class APPBARDATA(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("hWnd", wintypes.HWND),
+                ("uCallbackMessage", wintypes.UINT), ("uEdge", wintypes.UINT),
+                ("rc", RECT), ("lParam", wintypes.LPARAM)]
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", RECT), ("rcWork", RECT),
+                ("dwFlags", wintypes.DWORD)]
+
+
+shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+shell32.SHAppBarMessage.argtypes = [wintypes.DWORD, ctypes.POINTER(APPBARDATA)]
+shell32.SHAppBarMessage.restype = ctypes.c_size_t
+user32.MonitorFromPoint.restype = wintypes.HANDLE
+user32.MonitorFromPoint.argtypes = [POINT, wintypes.DWORD]
+ABM_NEW, ABM_REMOVE, ABM_QUERYPOS, ABM_SETPOS = 0, 1, 2, 3
+ABE = {"left": 0, "top": 1, "right": 2, "bottom": 3}
+WM_USER = 0x400
+
+
+def _monitor_rect(screen):
+    """The monitor's rectangle in physical pixels (Win32), found from a
+    point inside it."""
+    g = screen.geometry()
+    k = screen.devicePixelRatio()
+    # Qt keeps a screen's top-left in native pixels on Windows; the centre is
+    # inside the monitor either way
+    pt = POINT(int(g.x() + g.width() * k / 2), int(g.y() + g.height() * k / 2))
+    mon = user32.MonitorFromPoint(pt, 2)          # MONITOR_DEFAULTTONEAREST
+    mi = MONITORINFO()
+    mi.cbSize = ctypes.sizeof(mi)
+    user32.GetMonitorInfoW(mon, ctypes.byref(mi))
+    return mi.rcMonitor
+
+
+def reserve_bar(widget, dock):
+    """Register the bar as an AppBar on its side of its monitor: Windows
+    keeps maximized windows out of its strip, as for the taskbar."""
+    pl = widget.pl
+    if pl is None or dock not in ABE:
+        return False
+    hwnd = int(widget.winId())
+    mon = _monitor_rect(pl.screen)
+    sg = pl.screen.geometry()
+    fx0 = (pl.window.x() - sg.x()) / sg.width()
+    fy0 = (pl.window.y() - sg.y()) / sg.height()
+    fx1 = fx0 + pl.window.width() / sg.width()
+    fy1 = fy0 + pl.window.height() / sg.height()
+    mw, mh = mon.right - mon.left, mon.bottom - mon.top
+    want = RECT(mon.left + round(fx0 * mw), mon.top + round(fy0 * mh),
+                mon.left + round(fx1 * mw), mon.top + round(fy1 * mh))
+    abd = APPBARDATA()
+    abd.cbSize = ctypes.sizeof(abd)
+    abd.hWnd = hwnd
+    abd.uCallbackMessage = WM_USER + 0x51
+    if not shell32.SHAppBarMessage(ABM_NEW, ctypes.byref(abd)):
+        return False
+    abd.uEdge = ABE[dock]
+    abd.rc = RECT(want.left, want.top, want.right, want.bottom)
+    shell32.SHAppBarMessage(ABM_QUERYPOS, ctypes.byref(abd))
+    # keep the bar's thickness on its side (the taskbar may have moved it in)
+    th_w, th_h = want.right - want.left, want.bottom - want.top
+    if dock == "top":
+        abd.rc.bottom = abd.rc.top + th_h
+    elif dock == "bottom":
+        abd.rc.top = abd.rc.bottom - th_h
+    elif dock == "left":
+        abd.rc.right = abd.rc.left + th_w
+    else:
+        abd.rc.left = abd.rc.right - th_w
+    shell32.SHAppBarMessage(ABM_SETPOS, ctypes.byref(abd))
+    r = abd.rc
+
+    def put():
+        user32.SetWindowPos(hwnd, HWND_TOPMOST, r.left, r.top, r.right - r.left,
+                            r.bottom - r.top, SWP_NOACTIVATE)
+    from PySide6.QtCore import QTimer
+    QTimer.singleShot(0, put)              # after Qt has shown it
+    widget._appbar = abd
+    log.info("bar: holds the %s strip of the monitor (%dx%d px)", dock,
+             r.right - r.left, r.bottom - r.top)
+    return True
+
+
+def release_bar(widget):
+    abd = getattr(widget, "_appbar", None)
+    if abd is not None:
+        shell32.SHAppBarMessage(ABM_REMOVE, ctypes.byref(abd))
+        widget._appbar = None
+
+
 def find_nerd_font():
     dirs_ = [Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts",
              Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "Windows" / "Fonts"]
