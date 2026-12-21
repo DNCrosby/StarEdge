@@ -1,0 +1,3 @@
+-r requirements.txt
+evdev>=1.6          # hotkeys: reads the keyboards
+python-xlib>=0.33   # the game window (overlay placement, OCR)

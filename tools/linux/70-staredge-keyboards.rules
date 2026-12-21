@@ -1,0 +1,6 @@
+# StarEdge hotkeys: let the user at the seat read keyboards (systemd-logind
+# gives the active session an ACL on devices tagged uaccess). Install:
+#   sudo cp tools/linux/70-staredge-keyboards.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=input
+# Every program you run can then read your keystrokes, as with the input group.
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_KEYBOARD}=="1", TAG+="uaccess"
