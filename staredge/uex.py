@@ -468,7 +468,11 @@ class UexTrade:
         for t in terms:
             if t.get("star_system_name"):
                 return t["star_system_name"]
+        systems = {t.get("star_system_name") for t in self._terminals}
         for name in reversed(self._names):
+            bare = name.removesuffix(" System")    # open space: 'Stanton System', 'Stanton'
+            if bare in systems:
+                return bare
             sysname = starmap.locate(name).system
             if sysname:
                 return sysname

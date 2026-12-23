@@ -2,7 +2,7 @@
 Edge and the in-game overlay.
 
 - the XL's red left column: which page the Edge shows (four keys);
-- the XL's HUD page: the overlay's route and server panels on and off,
+- the XL's HUD page: the overlay's route, server and scan panels on and off,
   swapping their sides, and stepping through your contracts' objectives;
 - the XL's fleet keys beside MARKET: the cargo ship the market plans for,
   stepped through your fleet (bigger / smaller), or back to the ship last
@@ -20,7 +20,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import edgectl, serverhud
+from . import edgectl, scanhud, serverhud
 
 log = logging.getLogger(__name__)
 
@@ -72,6 +72,18 @@ def hud_route(app):
         return
     on = serverhud.toggle_route()
     edgectl.flash("ROUTE PANEL " + ("ON" if on else "OFF"), "", "on" if on else "off")
+
+
+@command("hud.scan", "Scan signature panel on / off", "Overlay (HUD)", "ctrl+alt+5")
+def hud_scan(app):
+    """What the signature you aim at in scan mode is; needs OCR."""
+    if _overlay_off():
+        return
+    if not scanhud.enabled:
+        edgectl.flash("SCAN PANEL NEEDS OCR", "turn it on in StarEdge's options", "warn")
+        return
+    on = scanhud.toggle()
+    edgectl.flash("SCAN PANEL " + ("ON" if on else "OFF"), "", "on" if on else "off")
 
 
 @command("hud.swap", "Swap the panels' sides", "Overlay (HUD)", "ctrl+alt+3")

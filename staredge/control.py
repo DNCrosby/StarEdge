@@ -10,8 +10,9 @@ Tabs:
   night lighting apply at once.
 - Log: the live log.
 
-Closing the window hides it to the tray (StarEdge keeps running); Quit is
-in the tray menu and on the Status tab.
+Closing the window quits StarEdge, like Quit on the Status tab and in the
+tray menu: the Edge, the overlay and the hotkeys go too (App.shutdown).
+Minimise it to keep StarEdge running, or start it in the tray.
 """
 import logging
 
@@ -190,6 +191,7 @@ class ControlWindow(QMainWindow):
     def __init__(self, app):
         super().__init__()
         self.app = app
+        self._closing = False
         self.setWindowTitle("StarEdge")
         self.resize(980, 720)
         tabs = QTabWidget()
@@ -231,11 +233,12 @@ class ControlWindow(QMainWindow):
         self.activateWindow()
 
     def closeEvent(self, ev):
-        if self.tray is not None:
-            ev.ignore()
-            self.hide()
-        else:
-            self.app.qapp.quit()
+        # always accepted: qapp.quit() closes the windows too, and one that
+        # refuses can cancel it
+        ev.accept()
+        if not self._closing:
+            self._closing = True
+            QTimer.singleShot(0, self.app.qapp.quit)
 
     # -- status --
     def _status_tab(self):

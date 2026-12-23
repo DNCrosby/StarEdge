@@ -52,7 +52,10 @@ on `windows11`.
   desktop (Options > Xeneon Edge; `staredge/bar.py`). With neither, the
   overlay and hotkeys still work.
 - **Overlay** over the game (borderless windowed): the contract route panel
-  and the server health panel. On Linux an X11 window, on Windows a topmost
+  and the server health panel, and in scan, mining and salvage mode what the
+  scan signature you aim at is (21,500 = 5 × Ice), what it sells for and the
+  last few seen (needs OCR; the signatures are community values in
+  `staredge/scanhud.py`, check them after a patch). On Linux an X11 window, on Windows a topmost
   click-through window; both follow the game window.
 - **Toasts:** every hotkey says what it did across the bottom of the Edge
   for a moment ("SERVER PANEL ON", "HAUL WITH CATERPILLAR · 3 of 7").
@@ -70,6 +73,7 @@ on `windows11`.
 | Ctrl+Alt+3 | swap the panels' sides | HUD page: SWAP SIDES |
 | Ctrl+Alt+4 | objectives: next contract (all, 1, 2, …, all) | HUD page: OBJECTIVES |
 | Ctrl+Alt+Shift+4 | objectives: previous contract | HUD page: PREV |
+| Ctrl+Alt+5 | scan signature panel on / off (needs OCR) | HUD page: SCAN |
 | Ctrl+Alt+6 … 9 | Edge page 1 … 4 | left column, red keys |
 | Ctrl+Alt+, | cargo fleet: previous ship (bigger hold) | fleet keys: ◀ |
 | Ctrl+Alt+. | cargo fleet: next ship (smaller hold) | fleet keys: ▶ |
@@ -145,8 +149,9 @@ staredge overlay --preview out.png                  # draw the overlay once
 
 How to install and start it is on your platform's page.
 
-Closing the control window leaves StarEdge in the tray; **Quit** is in the
-tray menu and on the Status tab.
+Closing the control window quits StarEdge, the Edge's pages and the overlay
+included, like **Quit** on the Status tab and in the tray menu. Minimise it to
+keep StarEdge running.
 
 ## Files
 
@@ -169,7 +174,7 @@ night lighting, maps, OCR regions) and caches, if there are any.
 | `hotkeys.py`, `keynames.py`, `scbinds.py` | hotkey file, combos, the checks, Star Citizen's binds |
 | `edge.py`, `edge_pages.py`, `edgectl.py`, `ledfont.py`, `night.py` | the Edge |
 | `bar.py` | which display, and the bar's place, size and rotation |
-| `overlay.py`, `serverhud.py` | the overlay and the file that drives it |
+| `overlay.py`, `serverhud.py`, `scanhud.py` | the overlay and the files that drive it |
 | `telemetry.py`, `protos.py`, `state.py`, `situation.py`, `demo.py` | telemetry |
 | `gamelog.py`, `missions.py`, `plan.py`, `starmap.py`, `contractinfo.py`, `loadout.py` | Game.log, contracts and the route |
 | `uex.py`, `fleet.py`, `items.py`, `wiki.py` | UEX and the wiki |
