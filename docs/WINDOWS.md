@@ -4,11 +4,23 @@ Also works on Windows 10.
 
 ## Install
 
-Download `StarEdge-…-windows-x64.zip` from the
-[releases](https://github.com/DNCrosby/StarEdge/releases) (`-ocr` for the scan
-signature panel), unpack it anywhere and start `StarEdge.exe`. Nothing else
-is needed, Python included. It isn't signed, so SmartScreen may warn the first
-time: *More info* > *Run anyway*.
+Download `StarEdge-…-windows-x64-setup.exe` from the
+[releases](https://github.com/DNCrosby/StarEdge/releases) and run it. It
+installs for your Windows user, without administrator rights, and has
+everything inside, Python included.
+
+- **Screen reading (OCR)** is a box to tick. The scan signature panel, the
+  mining readout, contract payouts and player counts need it. Run the
+  installer again to add or remove it.
+- It can add a desktop shortcut and start StarEdge with Windows, in the tray.
+- Uninstall it from Windows' settings (Apps). Your StarEdge options stay in
+  `%APPDATA%\StarEdge`.
+
+It isn't signed, so SmartScreen may warn the first time: *More info* > *Run
+anyway*.
+
+Without installing: unpack `StarEdge-…-windows-x64.zip` (`-ocr` with screen
+reading) anywhere and start `StarEdge.exe`.
 
 ## Build
 
@@ -22,14 +34,15 @@ powershell -ExecutionPolicy Bypass -File tools\windows\build.ps1        # -Ocr: 
 It makes `.venv-build`, installs what's needed, fetches the DejaVu fonts the
 Edge is drawn in (Windows doesn't have them; they go in `staredge\fonts`, not
 in git), builds and tests **`dist\StarEdge\StarEdge.exe`**, and zips it.
-`python tools\windows\check_backend.py` tries hotkeys, screen capture and the
+`tools\package\installer.py` makes the installer from the two zips (needs Inno
+Setup 6). `python tools\windows\check_backend.py` tries hotkeys, screen capture and the
 overlay's window on this PC.
 
 Run from source instead: `py -3 -m venv .venv`,
 `.venv\Scripts\pip install -r requirements-windows.txt`, then `staredge.bat`
 (run the build script once first, or the Edge falls back to another font).
 
-To start it with Windows: put a shortcut to `StarEdge.exe --hidden` in
+To start the unpacked one with Windows: put a shortcut to `StarEdge.exe --hidden` in
 `shell:startup`.
 
 ## Hotkeys

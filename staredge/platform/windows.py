@@ -264,6 +264,52 @@ class HotkeyListener:
         self._ids.clear()
 
 
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _INPUT(ctypes.Structure):
+    class _U(ctypes.Union):
+        _fields_ = [("ki", _KEYBDINPUT), ("size", ctypes.c_byte * 32)]     # as big as MOUSEINPUT
+    _fields_ = [("type", wintypes.DWORD), ("u", _U)]
+
+
+class Typist:
+    """Types into the window that has the keyboard (SendInput, by key
+    position as the game reads them). Only players.py uses it."""
+    HOLD_S, GAP_S = 0.02, 0.015
+    SCAN = dict({c: 0x10 + i for i, c in enumerate("qwertyuiop")},
+                **{c: 0x1E + i for i, c in enumerate("asdfghjkl")},
+                **{c: 0x2C + i for i, c in enumerate("zxcvbnm")},
+                **{c: 0x02 + i for i, c in enumerate("1234567890")},
+                minus=0x0C, space=0x39, enter=0x1C, grave=0x29, shift=0x2A)
+
+    def mods_held(self):
+        """Ctrl, Alt, Shift or Win is down."""
+        return any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in (0x10, 0x11, 0x12, 0x5B, 0x5C))
+
+    def _send(self, name, up):
+        i = _INPUT(1)                                    # INPUT_KEYBOARD
+        i.u.ki = _KEYBDINPUT(0, self.SCAN[name], 0x8 | (0x2 if up else 0), 0, 0)   # SCANCODE, KEYUP
+        if user32.SendInput(1, ctypes.byref(i), ctypes.sizeof(i)) != 1:
+            raise OSError("Windows didn't take the key")
+
+    def key(self, name, shift=False):
+        import time
+        keys = ["shift"] * shift + [name]
+        for k in keys:
+            self._send(k, False)
+            time.sleep(self.HOLD_S)
+        for k in reversed(keys):
+            self._send(k, True)
+            time.sleep(self.GAP_S)
+
+    def text(self, s):
+        for ch in s:
+            self.key({"_": "minus", " ": "space"}.get(ch, ch), shift=ch == "_")
+
+
 def combo_from_qt(event):
     """The hotkey a Qt key press means (the control window's recorder), by
     its virtual key, as RegisterHotKey will see it."""
