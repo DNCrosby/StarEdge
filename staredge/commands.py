@@ -1,7 +1,8 @@
 """What a hotkey can do: the Stream Deck XL keys sc-deck had for the Xeneon
 Edge and the in-game overlay.
 
-- the XL's red left column: which page the Edge shows (four keys);
+- the XL's red left column: which page the Edge shows (four keys), and the
+  Edge display on and off;
 - the XL's HUD page: the overlay's route, server and scan panels on and off,
   swapping their sides, and stepping through your contracts' objectives;
 - the XL's fleet keys beside MARKET: the cargo ship the market plans for,
@@ -11,6 +12,10 @@ Edge and the in-game overlay.
 Each Command has an id (kept in hotkeys.json), a label, a group for the
 control window, its default hotkey ("" for none) and run(app). `app` is the
 running app.App.
+
+The Edge's pages have touch buttons beside them (edge.draw_rail) and the
+display a switch in the control window, so those have no hotkey until you
+give them one.
 
 Defaults sit on Ctrl+Alt, which Star Citizen's default binds leave alone.
 Edit them in the control window's Hotkeys tab (it warns when a combo steps
@@ -138,22 +143,30 @@ def _page(app, slot):
     log.info("edge: %s (hotkey)", m)
 
 
-@command("edge.page1", "Edge: FLIGHT (seated) / LOADOUT (on foot)", "Xeneon Edge", "ctrl+alt+6")
+@command("edge.power", "Edge display on / off", "Xeneon Edge")
+def edge_power(app):
+    """Off: only the overlay over the game and the hotkeys. It stays that way
+    until you turn it on again, also after a restart."""
+    if app.set_edge(app.edge is None):
+        edgectl.flash("EDGE DISPLAY ON", "", "on")
+
+
+@command("edge.page1", "Edge: FLIGHT (seated) / LOADOUT (on foot)", "Xeneon Edge")
 def edge_p1(app):
     _page(app, 0)
 
 
-@command("edge.page2", "Edge: MINING (seated) / PLACE (on foot)", "Xeneon Edge", "ctrl+alt+7")
+@command("edge.page2", "Edge: MINING (seated) / PLACE (on foot)", "Xeneon Edge")
 def edge_p2(app):
     _page(app, 1)
 
 
-@command("edge.page3", "Edge: SALVAGE (seated) / VITALS (on foot)", "Xeneon Edge", "ctrl+alt+8")
+@command("edge.page3", "Edge: SALVAGE (seated) / VITALS (on foot)", "Xeneon Edge")
 def edge_p3(app):
     _page(app, 2)
 
 
-@command("edge.page4", "Edge: MARKET", "Xeneon Edge", "ctrl+alt+9")
+@command("edge.page4", "Edge: MARKET", "Xeneon Edge")
 def edge_p4(app):
     _page(app, 3)
 

@@ -13,11 +13,14 @@ from .paths import SETTINGS_FILE
 
 log = logging.getLogger(__name__)
 
+TOUCH_SIDES = ("left", "right", "off")
 CORNERS = ("top-right", "top-left", "bottom-right", "bottom-left")
 DEFAULTS = {
     "channel": "auto",          # auto: the running game's, else the last played; or LIVE, PTU...
     "game_root": "",            # the folder holding LIVE, PTU ("": found)
     "display": "auto",          # auto (the Xeneon Edge), a monitor's name (a bar), window, off
+    "edge_on": True,            # off: no Edge display for now, only the overlay (edge.power)
+    "touch_buttons": "left",    # the page buttons beside the page: left, right, off
     "bar_rotation": "auto",     # auto, 0, 90, 180, 270 (degrees clockwise)
     "bar_dock": "bottom",       # top / bottom / center (level), left / right / center (standing)
     "bar_background": "black",  # black: the rest of the monitor blacked out; desktop: kept
@@ -58,6 +61,8 @@ def load():
             out["display"] = data["edge_screen"]
         elif data.get("edge_window"):
             out["display"] = "window"
+    if out["touch_buttons"] not in TOUCH_SIDES:
+        out["touch_buttons"] = DEFAULTS["touch_buttons"]
     if out["overlay_corner"] not in CORNERS:
         out["overlay_corner"] = DEFAULTS["overlay_corner"]
     return out
