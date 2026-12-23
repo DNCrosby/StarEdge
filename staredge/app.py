@@ -181,6 +181,8 @@ class App:
         self.bridge = Bridge()
         self.bridge.call.connect(lambda fn: fn())
 
+        from . import sound
+        sound.configure(self.settings)
         self._start_data()
         self._start_edge()
         self._start_overlay()
@@ -329,6 +331,8 @@ class App:
             return
         serverhud.enabled = True
         serverhud.corner = s["overlay_corner"]
+        serverhud.scale = s["hud_scale"]
+        serverhud.moved = [s["hud_out"], s["hud_up"]]
         serverhud.write()
         cmd = self_command("overlay", "--channel", s["channel"], "--corner", s["overlay_corner"],
                            "--follow-app")
@@ -389,6 +393,8 @@ class App:
         from . import hudstate
         hudstate.end(restart)
         self.timer.stop()
+        from . import sound
+        sound.stop()
         if self.edge is not None:        # first: it's what you see
             self._close_edge()
         try:

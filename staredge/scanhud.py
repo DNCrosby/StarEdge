@@ -105,6 +105,66 @@ def without_pin(sig):
     return sig
 
 
+MIX_ROCKS = 10           # a mixed cluster has at most this many rocks
+MIXES = 3                # guesses shown
+NEAR = 15                # "close to 9 x Gold": this far off at most
+
+
+def mixes(sig, around=()):
+    """Two kinds of rock that add up to `sig` exactly, likeliest first: [{"parts":
+    [{"n", "name", "tier"}, ...], "around": how many of the two were scanned
+    here lately}]. Only guesses: about half of all numbers fit some mix of up
+    to 8 rocks by chance, so ores in `around` (seen lately) come first."""
+    sig, out = int(sig), []
+    ores = list(ORES.items())
+    for i, (a, (x, ta)) in enumerate(ores):
+        for b, (y, tb) in ores[i + 1:]:
+            for n in range(1, min(MIX_ROCKS, sig // x + 1)):
+                m, rest = divmod(sig - n * x, y)
+                if rest == 0 and 1 <= m <= MIX_ROCKS - n:
+                    out.append({"parts": [{"n": n, "name": a, "tier": ta}, {"n": m, "name": b, "tier": tb}],
+                                "around": (a in around) + (b in around)})
+    out.sort(key=lambda g: (-g["around"], sum(p["n"] for p in g["parts"])))
+    return out[:MIXES]
+
+
+def near(sig):
+    """{"n", "name", "sig", "off"}: the closest whole number of one rock when it's
+    within NEAR (a misread digit, or a value a patch changed), else None."""
+    sig = int(sig)
+    best = None
+    for name, (base, _tier) in ORES.items():
+        n = round(sig / base)
+        off = sig - n * base
+        if 1 <= n <= MAX_ROCKS and 0 < abs(off) <= NEAR and (best is None or abs(off) < abs(best["off"])):
+            best = {"n": n, "name": name, "sig": n * base, "off": off}
+    return best
+
+
+def mix_text(g):
+    """'3 × Gold + 5 × Ice'"""
+    return " + ".join(f"{p['n']} × {p['name']}" for p in g["parts"])
+
+
+def why(entry):
+    """What to say under a number that isn't a known rock: [line]."""
+    if entry.get("moving"):
+        return [UNKNOWN_MOVING]
+    out, mix = [], entry.get("mix") or []
+    if mix:
+        a = mix[0]["around"]
+        out.append("a guess: adds up exactly" + (", both scanned here" if a == 2 else
+                                                 ", one of them scanned here" if a else ""))
+        if mix[1:]:
+            out.append("or " + ", or ".join(mix_text(g) for g in mix[1:]))
+    else:
+        out.append(UNKNOWN)
+    if entry.get("near"):
+        c = entry["near"]
+        out.append(f"{abs(c['off'])} {'more' if c['off'] > 0 else 'less'} than {c['n']} × {c['name']} ({c['sig']:,})")
+    return out
+
+
 def price_of(match, sales):
     """{"price", "where"} for a match's ore (refined) from {name: Sale}, or {}."""
     sale = sales.get(match["name"]) if match["kind"] == "ore" else None
@@ -121,6 +181,7 @@ class Scan:
         self.last = None
         self.since = 0.0          # when the current signature first read
         self.unknown = {}         # numbers that match nothing -> when last read
+        self.known = {}           # numbers that match something -> when last read
 
     def model(self, s, now=None):
         """The panel's data, or None when there's nothing to show."""
@@ -135,7 +196,13 @@ class Scan:
         if sig is not None:
             sig = without_pin(sig)
             self.unknown = {k: t for k, t in self.unknown.items() if now - t < PIN_S}
-            if not identify(sig):
+            self.known = {k: t for k, t in self.known.items() if now - t < PIN_S}
+            if not identify(sig):                 # 1,520 right after 11,520: its first digit lost
+                whole = [k for k in self.known if str(k)[1:] == str(int(sig))]
+                sig = whole[0] if whole else sig
+            if identify(sig):
+                self.known[int(sig)] = now
+            else:
                 rest = str(int(sig))[1:]          # 24,466 right after 4,466: the pin again
                 if len(rest) >= 4 and int(rest) in self.unknown:
                     sig = int(rest)
@@ -162,9 +229,17 @@ class Scan:
             scrap = [{"code": x.code, "price": x.price, "where": x.where}
                      for x in self.uex.sales("salvage")[1]]
 
+        around = {m[0]["name"] for v, _g, _t in self.seen if (m := identify(v)) and m[0]["kind"] == "ore"}
+
         def entry(value, over_ground):
-            return {"sig": int(value), "moving": len(self.unknown) >= MOVING, "matches": [
+            e = {"sig": int(value), "moving": len(self.unknown) >= MOVING, "matches": [
                 {**m, **price_of(m, ores)} for m in identify(value, over_ground)]}
+            if not e["matches"] and not e["moving"]:       # no rock: what it might be instead
+                e["mix"], e["near"] = mixes(value, around), near(value)
+                for g in e["mix"]:
+                    for part in g["parts"]:
+                        part.update(price_of(dict(part, kind="ore"), ores))
+            return e
         return {"mode": mode or "", "system": system, "salvage": scrap,
                 "prices": self.uex is not None,
                 "now": entry(sig, ground) if sig is not None else None,

@@ -4,3 +4,4 @@ grpcio>=1.60
 protobuf>=5
 pillow>=10
 fonttools>=4
+miniaudio>=1.61    # the click for touches and hotkeys
