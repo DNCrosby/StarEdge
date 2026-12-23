@@ -1,8 +1,10 @@
 """Synthetic telemetry for trying the decks without the game.
 
 Builds real TelemetryStreamResponse messages from the extracted schema, so
-the same parsing and state code runs as with the game. One loop is ~70 s:
-on foot (empty hand, then a mining multitool) -> boarding, landed -> takeoff -> flight -> approach -> landed.
+the same parsing and state code runs as with the game. One loop is ~90 s:
+on foot (empty hand, then a mining multitool) -> boarding, landed -> takeoff -> flight ->
+scan mode -> approach -> landed. DemoScreen makes up what OCR would read then, and
+route_model() the contracts, so the overlay's panels show too.
 
 With a 5.0 schema (staredge --demo --channel PTU) it also sends the 5.0
 fields: master mode, a quantum jump (24-35 s), shields and hull, operator
@@ -11,6 +13,93 @@ mode, location, a tracked contract, game state and debug stats.
 import math
 import threading
 import time
+
+
+LOOP_S = 92              # one round (DemoFeed.at)
+SCAN = (47, 57)          # frame times in scan mode
+
+
+ROCK = dict(mining_laser=0.62, rock_resistance=0.34, rock_instability=38.0, rock_quality=812,
+            rock_mass=14_820, mining_hold=(19.4, 32), rock_resistance_mod=-0.25,
+            rock_instability_mod=-0.1, rock_quality_of="38% GOLD", mining_head="Arbor MH1 Mining Laser",
+            mining_modules=0.15, mining_items=[("GOLD (ORE)", 9.6), ("BEXALITE (RAW)", 6.3),
+                                               ("INERT MATERIAL", 3.5)])
+
+
+class DemoScreen:
+    """What OCR would read off the screen: scan signatures, a rock, the player
+    counts. In place of ocr.ScreenExtras."""
+    status = "demo"
+
+    def values(self):
+        n = int(time.monotonic() / 5)
+        return {"signature": (17925, 21500, 11475, 12000)[n % 4],
+                "players": {"shard": 412 + n % 7, "server": 58 + n % 3},
+                **ROCK}
+
+
+DEMO_FLEET = {"DRAK_Cutlass_Black": 46, "MISC_Freelancer_MAX": 120, "ARGO_RAFT": 192,
+              "RSI_Zeus_CL": 128, "MISC_Hull_A": 64, "MISC_Hull_B": 512, "RSI_Hermes": 288,
+              "DRAK_Caterpillar": 576, "CRUS_Starlifter_C2": 696}
+DEMO_PAY = {"a": 68_000, "b": 41_500, "c": 152_000}
+
+
+def demo_extras(fresh=False):
+    """Game.log's side made up: three hauling contracts and a cargo fleet. The
+    app and the overlay share what you do with them through a file of the
+    demo's own (`fresh`: start it over)."""
+    from .contractinfo import Terms
+    from .gamelog import LogExtras
+    from .missions import Mission, Objective
+    from .paths import STATE_DIR
+    from .plan import MissionPrefs
+    path = STATE_DIR / "demo_missions.json"
+    if fresh:
+        path.unlink(missing_ok=True)
+    prefs = MissionPrefs(path)
+    if fresh:
+        real = MissionPrefs()              # your own fleet, if you've picked one
+        prefs.cargo = dict(DEMO_FLEET, **{k: v for k, v in real.cargo.items() if v})
+        prefs.fleet = list(real.fleet or DEMO_FLEET)
+        prefs.ship = "DRAK_Cutlass_Black"
+        prefs.save()
+    ex = LogExtras(prefs)
+
+    class Info:
+        @staticmethod
+        def terms(template):
+            t = Terms()
+            t.reward, t.minutes = DEMO_PAY.get(template), {"a": 48, "b": 95}.get(template)
+            return t
+    ex.info = Info()
+
+    def mission(mid, title, *texts):
+        return Mission(mid, title, {f"{mid}{i}": Objective(f"{mid}{i}", t)
+                                    for i, t in enumerate(texts)}, template=mid)
+    for m in (mission("a", "Small Cargo Haul: Quartz", "Collect Quartz from Everus Harbor",
+                      "Deliver 0/39 SCU of Quartz to HUR-L1 Green Glade Station"),
+              mission("b", "Local Delivery: Medical Supplies",
+                      "Collect Medical Supplies from Everus Harbor",
+                      "Deliver 0/6 SCU of Medical Supplies to Baijini Point"),
+              mission("c", "Large Cargo Haul: Titanium", "Collect Titanium from Baijini Point",
+                      "Deliver 0/88 SCU of Titanium to Port Tressler")):
+        ex.missions.missions[m.id] = m
+    ex.location, ex.armistice, ex.ok = "Everus Harbor", True, True
+    return ex
+
+
+def route_model():
+    """What overlay.build() makes of the first two contracts, for pictures."""
+    import tempfile
+    from pathlib import Path
+
+    from .overlay import build
+    from .plan import MissionPrefs
+    ex = demo_extras()
+    ex.prefs = MissionPrefs(Path(tempfile.mkdtemp()) / "m.json")
+    ex.prefs.ship, ex.prefs.cargo = "DRAK_Cutlass_Black", {"DRAK_Cutlass_Black": 46}
+    del ex.missions.missions["c"]
+    return build(ex, True)
 
 
 class DemoFeed(threading.Thread):
@@ -27,8 +116,20 @@ class DemoFeed(threading.Thread):
         self.on_status("demo")
         t0 = time.monotonic()
         while not self._stop.is_set():
-            self.on_frame(self.frame((time.monotonic() - t0) % 70))
+            self.on_frame(self.frame(self.at((time.monotonic() - t0) % LOOP_S)))
             self._stop.wait(1 / self.hz)
+
+    @staticmethod
+    def at(x):
+        """x seconds into the loop -> the time of its frame: longer on foot,
+        and slower through scan mode, to look round."""
+        if x < 20:
+            return x * 0.4
+        x -= 12
+        if x < SCAN[0]:
+            return x
+        n = SCAN[1] - SCAN[0]
+        return SCAN[0] + (x - SCAN[0]) / 2 if x < SCAN[0] + 2 * n else x - n
 
     def frame(self, t):
         f = self.schema.Response()
@@ -122,9 +223,18 @@ class DemoFeed(threading.Thread):
         g = f.game
         g.state = 3                                  # IN_GAME
         g.debug.fps, g.debug.frame_time_ms = 58 + 4 * math.sin(t), 17
-        g.debug.network.ping_ms = 42 + 10 * math.sin(t / 5)
+        d = g.debug
+        d.network.ping_ms = 42 + 10 * math.sin(t / 5)
+        d.main_thread_ms, d.render_thread_ms, d.gpu_ms = 11, 8, 14
+        if "server" in d.DESCRIPTOR.fields_by_name:
+            fps = 24 + 5 * math.sin(t / 9)
+            d.server.fps, d.server.min_frame_time_ms, d.server.max_frame_time_ms = fps, 31, 58
+            d.server.hitch_count = 12 + int(t > 40)
+            d.vram.used_mb, d.vram.budget_mb = 9100, 15200
+            d.shard_name = "demo shard"
         st = f.actor.state
-        st.operator_mode = 1 if t < 8 else (5 if 38 < t < 44 else 2)   # INACTIVE / MISSILE / FLIGHT
+        st.operator_mode = 1 if t < 8 else (
+            5 if 38 < t < 44 else 6 if SCAN[0] <= t < SCAN[1] else 2)   # INACTIVE / MISSILE / SCANNING / FLIGHT
         st.player_name = "Demo"
         loc = st.location
         on_ground = t < 18 or t > 58

@@ -18,6 +18,7 @@ import os
 import time
 from collections import deque
 
+from . import scanhud
 from .paths import STATE_DIR
 
 log = logging.getLogger(__name__)
@@ -28,10 +29,11 @@ STALE_S = 5              # the overlay hides the panel when the file is older
 
 enabled = False          # the overlay runs (set by __main__)
 shown = False            # the server panel is on (the HUD page's SERVER key)
-route_shown = True       # the contract route panel is on (ROUTE key)
+route_shown = False      # the contract route panel is on (ROUTE key)
 swapped = False          # route and server panels on each other's side (SWAP key)
 corner = "top-right"     # the route panel's corner (the overlay option)
 focus = None             # mission id whose objectives the route panel shows (None: all)
+players = None           # {"shard", "server", "at", "on"}: the counts last read off the screen (players.py)
 hidden = False           # every panel off for a moment
 
 # what's sampled: name -> path under game.debug
@@ -77,7 +79,7 @@ def _value(s, path):
 
 def sample(s, now=None):
     """Take one sample (at most once a second) and write the file if shown."""
-    global _last_sample, _now
+    global _last_sample, _now, players
     now = time.time() if now is None else now
     if now - _last_sample < 1.0:
         return
@@ -90,10 +92,20 @@ def sample(s, now=None):
             _hist[k].append(_now.get(k))
         if _now.get("hitches") is not None:
             _hitch_log.append((now, _now["hitches"]))
+        on = _now["shard"]
+        if players and on and players["on"] and players["on"] != on:   # another shard: not those now
+            players = None
     else:
         _now = {}
     if enabled:
         write(now)        # keeps the file fresh: the overlay trusts it only then
+
+
+def set_players(got):
+    """The counts just read (players.py)."""
+    global players
+    players = dict(got, at=time.time(), on=_now.get("shard"))
+    write()
 
 
 def latest():
@@ -159,6 +171,11 @@ def side(server=False):
     return h
 
 
+def _players_note():
+    from . import players as reader
+    return reader.note()
+
+
 def write(now=None):
     """server_hud.json: {"show", "route", "swap", "at", "now", "hist", "hitches_1m"}."""
     global _last_write
@@ -167,7 +184,8 @@ def write(now=None):
             "hide": hidden, "at": now}
     if shown:
         data.update(now=_now, hist={k: list(v) for k, v in _hist.items()},
-                    hitches_1m=hitches_last_minute(now))
+                    hitches_1m=hitches_last_minute(now), players=players,
+                    players_note=_players_note())
     try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         tmp = FILE.with_suffix(".tmp")
@@ -178,10 +196,10 @@ def write(now=None):
         log.warning("server hud: can't write %s: %s", FILE, e)
 
 
-def controls(path=FILE, now=None):
+def controls(path=FILE, now=None, route=True):
     """For the overlay: {"route": bool, "swap": bool, "focus": mission id or
-    None}; the defaults when the
-    file is missing or stale (StarEdge not writing it)."""
+    None}; the defaults (`route`)
+    when the file is missing or stale (StarEdge not writing it)."""
     now = time.time() if now is None else now
     try:
         data = json.loads(path.read_text())
@@ -189,7 +207,7 @@ def controls(path=FILE, now=None):
         data = {}
     if now - data.get("at", 0) > STALE_S:
         data = {}
-    return {"route": data.get("route", True), "swap": data.get("swap", False),
+    return {"route": data.get("route", route), "swap": data.get("swap", False),
             "focus": data.get("focus"), "hide": data.get("hide", False)}
 
 

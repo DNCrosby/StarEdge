@@ -2,9 +2,8 @@
 
 Two sources:
 
-- DEFAULTS below: the game's default keyboard binds. Those marked verified
-  were read from the game's defaultProfile.xml (4.10) for sc-deck; the rest
-  are the defaults as best known and may be off for your build.
+- DEFAULTS: the game's default keyboard binds, from its own
+  defaultProfile.xml (gamebinds.py), with the names in LABELS below.
 - your actionmaps.xml (user/client/0/Profiles/default/), where the game
   writes every keyboard bind you changed. A rebind there replaces that
   action's default key, and adds binds the defaults don't have.
@@ -15,7 +14,7 @@ import logging
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
-from . import keynames
+from . import gamebinds, keynames
 
 log = logging.getLogger(__name__)
 
@@ -48,7 +47,8 @@ def _b(combo, label, context="", action="", verified=False):
     return Bind(keynames.canonical(combo), label, context, action, verified)
 
 
-DEFAULTS = [
+# readable names for the binds worth naming, by action or else by combo
+LABELS = [
     # --- everywhere / interface -------------------------------------------
     _b("esc", "game menu", "everywhere"),
     _b("grave", "console", "everywhere", verified=True),
@@ -120,6 +120,31 @@ DEFAULTS = [
 ]
 
 
+def _defaults():
+    by_action = {b.action: b.label for b in LABELS if b.action}
+    by_combo = {b.combo: b.label for b in LABELS}
+    out, known = [], set()
+    for amap, rows in gamebinds.BINDS.items():
+        for combo, actions in rows:
+            known.add(combo)
+            for a in actions.split():
+                out.append(Bind(combo, by_action.get(a) or _words(a), amap.replace("_", " "), a, True))
+    # what the profile doesn't list: Esc, the console, a screenshot
+    out += [b for b in LABELS if b.combo not in known and b.context == "everywhere"]
+    # the readable name first where a key has several actions
+    named = {b.label for b in LABELS}
+    out.sort(key=lambda b: (b.combo, b.label not in named and b.label != by_combo.get(b.combo)))
+    return out
+
+
+def _words(action):
+    a = action[2:] if action.startswith(("v_", "o_", "w_")) else action
+    return a.replace("_", " ")
+
+
+DEFAULTS = _defaults()
+
+
 def read_actionmaps(path):
     """Your keyboard binds from actionmaps.xml: [Bind], [] when the file is
     missing or unreadable."""
@@ -155,8 +180,7 @@ def _label(action):
     for b in DEFAULTS:
         if b.action and b.action == action:
             return b.label
-    a = action[2:] if action.startswith(("v_", "o_", "w_")) else action
-    return a.replace("_", " ")
+    return _words(action)
 
 
 def effective(actionmaps_path=None):

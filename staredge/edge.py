@@ -31,7 +31,8 @@ as the decks:
   your cargo fleet with what its best run here pays: touch one to plan for
   that ship (touch it again for the ship last flown).
 
-The window never takes keyboard focus, even when touched, so keystrokes
+The window asks never to take keyboard focus, even when touched (on Wayland
+the desktop has to be told: platform/linux.py, touch_rule), so keystrokes
 keep going to the game. Everything is drawn for 2560x720 and
 scaled to the screen it lands on.
 """
@@ -43,7 +44,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from . import edgectl, night
+from . import edgectl, night, winplace
 from .ledfont import led_elide, led_text, led_width
 from . import fleet as fleetmod
 
@@ -64,6 +65,11 @@ HDG_PX = 38               # the heading's rolling counter
 HIT_FLASH_S = 1.5         # the flash lasts this long after a hit (longer while HIT is lit)
 HIT_PULSE_HZ = 3
 HIT_DROP = 0.01           # a shield or hull drop this big (0..1) is a hit
+SHIELD_SWITCH_S = 3.0     # shield drops don't count as hits this long after the
+                          # generators are switched (or at all while they're off)
+SHIELD_CONFIRM_S = 0.8    # a shield or hull drop is a hit only if nothing was
+                          # switched within this long after it (SCM -> NAV and power
+                          # off drop the readings a frame or so before the power shows)
 IDLE_FPS = 4
 SMOOTH_S = 0.12           # time constant for the moving numbers (telemetry is ~20 Hz)
 HEADING_SPAN = 100        # degrees across the compass wheel
@@ -221,6 +227,8 @@ class View:
         self.mode = None               # the page picked with a hotkey (edgectl.mode)
         self.catalog = catalog         # fleet.Catalog: every ship's hold
         self.hits = []                 # [(QRectF in design px, action)] from the last paint
+        self.fleet_row = None          # (QRectF, px per ship) of a ship row you can drag
+        self._drag = None              # a finger on it: (x where it went down, scroll then)
         self.rail = "off"              # touch buttons beside the page: left, right, off
         self.screens = []              # backlit screens (device QPainterPaths), last paint
         self.market = None             # Market while on foot with UEX on
@@ -239,6 +247,11 @@ class View:
         self.vsi = Smooth()
         self.g = Smooth()
         self.hit_at = -1e9             # last shield / hull hit (monotonic s)
+        self._gens = None              # shield generators powered, last seen
+        self._gens_at = -1e9           # when that last changed
+        self._shield_drop = None       # a shield drop waiting to count as a hit
+        self._drop_from = ""
+        self._plant = None             # ship powered, last seen
         self.shields = ShieldFaces()
         self._last_sh = self._last_hull = None
         self.fpa = Smooth(0.3)          # flight path angle, out of atmosphere
@@ -253,6 +266,7 @@ class View:
     def animating(self):
         """Needs the full frame rate (instruments moving, ticker scrolling)."""
         return (self.flying or bool(self.market and self.market.tape) or self.hit_flash
+                or self._drag is not None or edgectl.fleet_scroll % 1
                 or self.alt_flag.moving or self.ralt_flag.moving
                 or edgectl.current_toast() is not None)
 
@@ -260,8 +274,8 @@ class View:
     def hit_flash(self):
         """0..1 strength of the red HIT flash over the whole Edge (every page,
         while you're in a vehicle), or 0."""
-        if not self.flying:
-            return 0.0
+        if not self.flying or self.s.power("powerplants") is False:
+            return 0.0                      # not in a vehicle, or it's powered off
         lit = (self.s.annunciator("hit") or "").startswith(("MINOR", "MAJOR"))
         age = time.monotonic() - self.hit_at
         if not lit and age > HIT_FLASH_S:
@@ -285,37 +299,63 @@ class View:
         self.g.step(s.g_load if veh else None, dt)
         sh = s.shield_level if veh else None
         hull = s.hull if veh else None
-        if (sh is not None and self._last_sh is not None and self._last_sh - sh >= HIT_DROP) or (
-                hull is not None and self._last_hull is not None
-                and self._last_hull - hull >= HIT_DROP):
-            self.hit_at = now
+        # shields switched off (or the whole ship powered down, or SCM -> NAV)
+        # drain away: that's not something hitting them
+        gens = s.power("shield_generators") if veh else None
+        plant = s.power("powerplants") if veh else None
+        if (gens, plant) != (self._gens, self._plant):
+            self._gens, self._plant, self._gens_at = gens, plant, now
+            self._shield_drop = None
+            self.shields.cancel(now - SHIELD_CONFIRM_S)
+        # a drop waits SHIELD_CONFIRM_S: the level falls a frame or so before
+        # the power shows off, so it's a hit only if nothing was switched since
+        settled = plant is not False and now - self._gens_at >= SHIELD_SWITCH_S
+        shield_hits = settled and gens is not False and not getattr(s, "nav_mode", False)
+        if not settled:
+            self._shield_drop = None
+        elif self._shield_drop is None:
+            if (shield_hits and sh is not None and self._last_sh is not None
+                    and self._last_sh - sh >= HIT_DROP):
+                self._shield_drop = now
+                self._drop_from = f"shields {self._last_sh:.2f} -> {sh:.2f}"
+            elif (hull is not None and self._last_hull is not None
+                  and self._last_hull - hull >= HIT_DROP):
+                self._shield_drop = now
+                self._drop_from = f"hull {self._last_hull:.3f} -> {hull:.3f}"
+        if self._shield_drop is not None and now - self._shield_drop >= SHIELD_CONFIRM_S:
+            self.hit_at, self._shield_drop = now, None
+            log.info("hit: %s (generators %s, power %s, nav %s)", self._drop_from,
+                     gens, plant, getattr(s, "nav_mode", None))
         self._last_sh, self._last_hull = sh, hull
         self.shields.update(s.ship_class if veh else None,
-                            s.shield_faces if veh else None, now)
+                            s.shield_faces if veh else None, now, hits=shield_hits)
         self.fpa.step(s.flight_path_angle if veh else None, dt)
         ralt = s.radar_altitude if veh else None
         self.ralt.step(ralt if ralt is None or ralt <= ALT_LIMITS[1] else None, dt)
-        space = bool(veh and s.out_of_atmosphere)
         self.alt_wheel.step(None if not veh else BARO_LIMITS[1] if self.alt.v is None
                             else self.alt.v, dt)
         self.ralt_wheel.step(None if not veh else ALT_LIMITS[1] if self.ralt.v is None
                              else self.ralt.v, dt)
-        self.alt_flag.step(self.alt.v is None, "SPACE" if space else "ALT", dt)
-        self.ralt_flag.step(self.ralt.v is None, "SPACE" if space else "RA", dt)
+        self.alt_flag.step(self.alt.v is None, "ALT", dt)
+        self.ralt_flag.step(self.ralt.v is None, "RA", dt)
         self.ground.step(None if ralt is None
                          else 1.0 if s.landed else max(0.0, 1 - ralt / GROUND_M), dt)
         ex = getattr(s, "_extras", None)
         if veh and ex is not None and s.ship_class:
             ex.cargo.want(s.ship_class)      # remember the ship and its hold, for on foot
-        self.mode = edgectl.mode(s) if s.live and not s.menu_open else None
+        self.mode = edgectl.mode(s)
         want = self.uex is not None and self.mode == "market"
         if self.uex is not None and self.mode in ("mining", "salvage", "place"):
-            self.uex.want(s.location or [])      # prices for this system, terminals here
+            self.uex.want(place_names(s))        # prices for this system, terminals here
         if not want:
             self.market = None
         elif now - self._market_t > 1.0 or self.market is None:
             self._market_t = now
             self.market = Market.of(self.uex, s, self.catalog)
+        if self._drag is None and edgectl.fleet_scroll % 1:      # let go: on to a whole ship
+            to = round(edgectl.fleet_scroll)
+            left = (edgectl.fleet_scroll - to) * math.exp(-dt / 0.06)
+            edgectl.fleet_scroll = to + left if abs(left) > 0.01 else float(to)
         edgectl.market = self.market
         edgectl.uex = self.uex
         self.ticker_x += TICKER_PX_S * dt
@@ -338,18 +378,60 @@ class View:
                 return True
         return False
 
+    def press(self, x, y):
+        """A finger down. On the ship row it may become a drag, so what's under
+        it runs when it lifts (release)."""
+        if self.fleet_row is not None and self.fleet_row[0].contains(QPointF(x, y)):
+            self._drag = [x, y, edgectl.fleet_scroll, False]
+            return False
+        return self.touch(x, y)
+
+    def drag(self, x):
+        """The finger moved: the ship row goes with it."""
+        if self._drag is None or self.fleet_row is None:
+            return False
+        dx = x - self._drag[0]
+        if not self._drag[3] and abs(dx) < DRAG_PX:
+            return False
+        self._drag[3] = True
+        n = len(self.market.fleet) if self.market else 0
+        edgectl.fleet_scroll = min(max(0.0, self._drag[2] - dx / self.fleet_row[1]),
+                                   float(max(0, n - edgectl.FLEET_SHOWN)))
+        return True
+
+    def release(self):
+        """The finger lifted: a tap if it hadn't dragged."""
+        d, self._drag = self._drag, None
+        return self.touch(d[0], d[1]) if d is not None and not d[3] else False
+
+    def hold_of(self, ship):
+        """SCU for a ship class, or None."""
+        return Market.hold(ship, getattr(self.s, "_extras", None), self.catalog)
+
+    def ship_name(self, ship):
+        name = self.catalog.name(ship) if self.catalog is not None else None
+        return name or ship.split("_", 1)[-1].replace("_", " ")
+
     def choose_ship(self, ship):
         """Plan for `ship` on foot; the chosen ship again: back to the last flown."""
         ex = getattr(self.s, "_extras", None)
         if ex is None:
             return
         ex.prefs.set_intent(None if ex.prefs.intent == ship else ship)
+        edgectl.learn_hold(ex.prefs, ship, self.hold_of(ship))
 
 
+DRAG_PX = 24               # a finger moving less than this is a tap
 TICKER_PX_S = 110          # ticker tape speed
 SCROLL_PX_S = 45           # a line too long for its room scrolls at this speed,
 SCROLL_HOLD_S = 2.5        # resting this long at its start each time round
 SCROLL_GAP = "      ·      "   # between the end of the line and its start again
+
+
+def place_names(s):
+    """Where to show prices for: where you are; without the game the last
+    place known, else Stanton."""
+    return s.location or (["Stanton"] if edgectl.side(s) == "off" else [])
 
 
 @dataclass
@@ -391,7 +473,7 @@ class Market:
     @classmethod
     def of(cls, uex, s, catalog=None):
         m = cls()
-        names = s.location or []
+        names = place_names(s)
         uex.want(names)
         ex = getattr(s, "_extras", None)
         prefs = ex.prefs if ex is not None else None
@@ -422,7 +504,7 @@ class Market:
         if names and hasattr(uex, "system_runs"):
             m.system, m.system_runs, _ = uex.system_runs(m.capacity, m.wallet, n=ROWS,
                                                          dock_only=m.dock_only)
-            if not m.runs:
+            if not m.runs and m.fetched is not None:      # not while they're loading
                 m.status = ("No run from here has a docking port at both ends"
                             if m.dock_only else "Nothing here sells for more elsewhere")
         for ship in (prefs.fleet if prefs is not None else []):
@@ -511,6 +593,8 @@ def draw_flag(p, cx, cy, w, h, label="OFF", angle=0.0):
 GYRO_RED = QColor("#f0452a")    # the altimeters' failure flag (like a gyro horizon's)
 
 
+GYRO_NIGHT_DARK = 160           # at night the flag is this much darker (Qt darker()),
+                                # then lit by its instrument's lamps
 GYRO_SIZE = 0.75           # a wheel's flag, x its first size
 GYRO_OUT_DEG = 100         # a wheel's flag's needle turns this far to take it out of the window
 GYRO_NEEDLE = 0.4          # ...its needle: this x the window's height from the pivot to the flag
@@ -519,8 +603,9 @@ GYRO_NEEDLE = 0.4          # ...its needle: this x the window's height from the 
 def draw_gyro_flag(p, r, label, shape="tall", clip=None, swing=1.0):
     """A gyro instrument's warning flag across a window: a red-orange strip
     swung in from a pivot hidden outside it, curving across the face, with
-    its name along it a letter at a time (an instrument with no reading,
-    SPACE when that's why). shape: "tall" (a wheel's window: in from the top,
+    its name stamped into it a letter at a time (ALT, RA, VS: the
+    instrument with no reading). At night it's a dark painted strip lit
+    only by its instrument's lamps, like the face behind it. shape: "tall" (a wheel's window: in from the top,
     curving down and right), "wide" (a counter: in from the left, curving
     right and down) or "round" (a dial, r its face's square: in from the top
     left of the bezel). clip: a QPainterPath to keep it in (default: r).
@@ -576,13 +661,20 @@ def draw_gyro_flag(p, r, label, shape="tall", clip=None, swing=1.0):
     if clip is None:
         clip = QPainterPath()
         clip.addRoundedRect(r.adjusted(2, 2, -2, -2), 8, 8)
+    turn = QTransform()                            # on its needle, turned about the pivot
+    if pivot is not None:
+        turn.translate(pivot.x(), pivot.y())
+        turn.rotate(GYRO_OUT_DEG * (1 - swing))     # clockwise: up out of the window
+        turn.translate(-pivot.x(), -pivot.y())
+    lamp = QColor(NIGHT["lit"]) if NIGHT["lit"] else None
+    # by day the flag's own colour; at night a painted strip in the dark,
+    # seen only by the instrument's lamps (lit below, like its window)
+    base = GYRO_RED.darker(GYRO_NIGHT_DARK) if lamp else GYRO_RED
     p.save()
     p.setClipPath(clip)
-    if pivot is not None:                          # on its needle, turned about the pivot
-        p.translate(pivot)
-        p.rotate(GYRO_OUT_DEG * (1 - swing))        # clockwise: up out of the window
-        p.translate(-pivot)
-        needle = QPen(QColor("#b9c0c8"), 2.4)
+    p.setTransform(turn, True)
+    if pivot is not None:
+        needle = QPen(QColor("#b9c0c8").darker(GYRO_NIGHT_DARK) if lamp else QColor("#b9c0c8"), 2.4)
         needle.setCapStyle(Qt.RoundCap)
         p.setPen(needle)
         p.drawLine(pivot, pts[0])
@@ -590,13 +682,14 @@ def draw_gyro_flag(p, r, label, shape="tall", clip=None, swing=1.0):
     p.setBrush(QColor(0, 0, 0, 110))                # its shadow on the face
     p.drawPath(path.translated(fw * 0.08 + 2, fw * 0.12 + 2))
     g = QLinearGradient(left[n // 2], right[n // 2])   # a slight curl across it
-    g.setColorAt(0, GYRO_RED.darker(135))
-    g.setColorAt(0.45, GYRO_RED)
-    g.setColorAt(1, GYRO_RED.lighter(112))
+    g.setColorAt(0, base.darker(135))
+    g.setColorAt(0.45, base)
+    g.setColorAt(1, base.lighter(112))
     p.setBrush(QBrush(g))
-    p.setPen(QPen(QColor(90, 20, 10, 200), 1.5))
+    p.setPen(QPen(QColor(90, 20, 10, 200).darker(GYRO_NIGHT_DARK) if lamp
+                  else QColor(90, 20, 10, 200), 1.5))
     p.drawPath(path)
-    # the name, spaced evenly along the strip, ending near its tip
+    # the name stamped into the strip, spaced evenly along it, ending near its tip
     arc = [0.0]
     for (a, _), (b, _) in zip(samples, samples[1:]):
         arc.append(arc[-1] + math.hypot(b.x() - a.x(), b.y() - a.y()))
@@ -606,16 +699,36 @@ def draw_gyro_flag(p, r, label, shape="tall", clip=None, swing=1.0):
     end = arc[-1] - fw * 0.35
     first = end - pitch * (k - 0.5)
     upright = shape != "wide"                       # down the strip, or along it
+    face = base.darker(128)                         # the pressed-in letter's floor
+    shade = QColor(0, 0, 0, 150)                    # its upper wall, in shadow
+    catch = base.lighter(150)                       # its lower wall, catching the light
+    catch.setAlpha(200)
+    depth = max(1.2, px * 0.045)
     for i, ch in enumerate(label):
         want = first + pitch * i
         j = min(range(len(arc)), key=lambda m: abs(arc[m] - want))
         pt, dd = samples[j]
+        ang = math.degrees(math.atan2(dd.y(), dd.x()))
+        rot = ang - 90 if upright else ang
+        # "down the screen" in the letter's own turned frame: the light
+        # comes from above whatever angle the strip has it at
+        a = math.radians(-(rot + (GYRO_OUT_DEG * (1 - swing) if pivot is not None else 0)))
+        down = QPointF(-math.sin(a) * depth, math.cos(a) * depth)
         p.save()
         p.translate(pt)
-        ang = math.degrees(math.atan2(dd.y(), dd.x()))
-        p.rotate(ang - 90 if upright else ang)
-        text(p, 0, 0, ch, px, QColor("#1a0d0a"))
+        p.rotate(rot)
+        text(p, -down.x(), -down.y(), ch, px, shade)    # the shadowed top edge
+        text(p, down.x(), down.y(), ch, px, catch)      # the lit bottom edge
+        text(p, 0, 0, ch, px, face)
         p.restore()
+    if lamp:                                        # the lamps light it where it hangs
+        p.setClipPath(path, Qt.IntersectClip)
+        p.setTransform(turn.inverted()[0], True)    # lamps stay put in the housing
+        if shape == "round":
+            fr = min(w, h) / 2
+            lamp_crescent(p, QPointF(x + w / 2, y + h / 2), fr, QColor(lamp))
+        else:
+            lamp_bar(p, r, QColor(lamp))
     p.restore()
 
 
@@ -1585,18 +1698,32 @@ INSTR_START, INSTR_SWEEP = 225, 270     # dials: 0 at seven-thirty, full at four
 
 
 def draw_instrument(p, cx, cy, rad, frac, labels, title, value=None, unit="",
-                    zones=(), minor=1, color=None):
+                    zones=(), minor=1, color=None, note=None, backs=()):
     """A round cockpit instrument (like the vertical speed one) for 0..1:
     labels = ((frac, text), ...) for the major marks, `minor` plain ticks
     between each two, coloured arcs `zones` ((lo, hi, colour)) inside the
     marks, the title on the face, the reading under the hub. frac None: no
-    needle, the reading a dash."""
+    needle, the reading a dash. note: (text, colour) under the reading.
+    backs: ((lo, hi, colour), ...) sectors of the face tinted."""
     instrument_case(p, cx, cy, rad)
 
     def at(f, rr):
         a = math.radians(INSTR_START - INSTR_SWEEP * f)
         return QPointF(cx + rr * math.cos(a), cy - rr * math.sin(a))
 
+    face = QRectF(cx - rad * 0.95, cy - rad * 0.95, rad * 1.9, rad * 1.9)
+    for lo, hi, col in backs:
+        if hi <= lo:
+            continue
+        g = QRadialGradient(QPointF(cx, cy), rad * 0.95)      # deeper towards the rim
+        for at_, alpha in ((0.0, 0), (0.35, 45), (1.0, 150)):
+            c = QColor(col)
+            c.setAlpha(alpha)
+            g.setColorAt(at_, c)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(g))
+        p.drawPie(face, int((INSTR_START - INSTR_SWEEP * lo) * 16),
+                  int(-INSTR_SWEEP * (hi - lo) * 16))
     box = QRectF(cx - rad * 0.9, cy - rad * 0.9, rad * 1.8, rad * 1.8)
     for lo, hi, col in zones:
         pen = QPen(QColor(col), rad * 0.06)
@@ -1621,7 +1748,9 @@ def draw_instrument(p, cx, cy, rad, frac, labels, title, value=None, unit="",
     shown = "—" if value is None else value + (f" {unit}" if unit == "%" else "")
     text(p, cx, cy + rad * 0.66, shown, rad * 0.19, DIM if value is None else TEXT,
          mono=value is not None)
-    if unit and unit != "%":
+    if note:
+        text(p, cx, cy + rad * 0.84, note[0], rad * 0.12, note[1])
+    elif unit and unit != "%":
         text(p, cx, cy + rad * 0.84, unit, rad * 0.075, teal)
     if frac is not None:
         f = min(1.0, max(0.0, frac))
@@ -1673,13 +1802,13 @@ def draw_altitude(p, r, view):
     """Left, vertical speed: a counter with a +/- drum, and a dial under it.
     Right, both altimeters, above sea level (barometric) and above the ground
     under you (radar): each a counter with its wheel under it, the ground
-    bar right of the radar one. Sink warnings take the radar label's place."""
+    bar right of the radar one. A counter always reads what its wheel shows,
+    also with the flag in (no reading, pegged at the top). Sink warnings take the radar label's place."""
     from . import situation as layout
     panel(p, r)
     s = view.s
     alt, ralt = view.alt.v, view.ralt.v
-    space = bool(s.out_of_atmosphere)         # the flags say why there's no reading
-    fa, fr_, fv = ("SPACE",) * 3 if space else ("ALT", "RA", "VS")
+    fa, fr_, fv = "ALT", "RA", "VS"           # the flags: which instrument has no reading
     cy = r.top() + 100                        # the counters' centre line
     top = r.top() + 162                       # the wheels
     h = r.bottom() - 24 - top
@@ -1691,9 +1820,12 @@ def draw_altitude(p, r, view):
     atape = QRectF(acol - 52 - ALT_TAPE_W, top, ALT_TAPE_W, h)
     af, rf = getattr(view, "alt_flag", None), getattr(view, "ralt_flag", None)
     aw, rw = getattr(view, "alt_wheel", None), getattr(view, "ralt_wheel", None)
-    draw_vtape(p, atape, aw.v if aw and aw.v is not None else alt, BARO_SPAN, "l", limits=BARO_LIMITS, gyro=True,
+    # one number for wheel and counter: with no reading both stop at the top
+    alt = next((v for v in (aw.v if aw else None, alt) if v is not None), BARO_LIMITS[1])
+    ralt = next((v for v in (rw.v if rw else None, ralt) if v is not None), ALT_LIMITS[1])
+    draw_vtape(p, atape, alt, BARO_SPAN, "l", limits=BARO_LIMITS, gyro=True,
                flag=af.label if af and af.label else fa, swing=af.pos if af else None)
-    draw_vtape(p, rtape, rw.v if rw and rw.v is not None else ralt, RADAR_SPAN, "l", limits=ALT_LIMITS, gyro=True,
+    draw_vtape(p, rtape, ralt, RADAR_SPAN, "l", limits=ALT_LIMITS, gyro=True,
                flag=rf.label if rf and rf.label else fr_, swing=rf.pos if rf else None)
     sink = layout.sink_alert(s)
     draw_ground_bar(p, bar, view.ground.v, sink)
@@ -1873,7 +2005,8 @@ class ShieldFaces:
         self.top = []
         self.hit = []
 
-    def update(self, ship, faces, now):
+    def update(self, ship, faces, now, hits=True):
+        """`hits`: False while a drop isn't a hit (generators off / just switched)."""
         if ship != self.ship:
             self.ship, self.top, self.hit, self.raw = ship, [], [], None
             if ship and faces:
@@ -1887,9 +2020,14 @@ class ShieldFaces:
         old = self.raw
         for i, f in enumerate(faces):
             self.top[i] = max(self.top[i], f)
-            if old and len(old) == len(faces) and self.frac_of(old[i], i) - self.frac_of(f, i) >= HIT_DROP:
+            if (hits and old and len(old) == len(faces)
+                    and self.frac_of(old[i], i) - self.frac_of(f, i) >= HIT_DROP):
                 self.hit[i] = now
         self.raw = list(faces)
+
+    def cancel(self, since):
+        """Forget face hits from `since` on (they were the shields switching)."""
+        self.hit = [-1e9 if h >= since else h for h in self.hit]
 
     def frac_of(self, v, i):
         if v <= 1.0001:
@@ -2221,13 +2359,13 @@ def draw_ship_button(p, r, f):
     led_text(p, x0, r.top() + 74, cost, 24 * k, DOWN, "l")
 
 
-MORE_W = 46                # a "more ships this way" arrow, beside the fleet buttons
+MORE_W = 76                # a "more ships this way" arrow, beside the fleet buttons
 
 
 def more_arrow(p, cx, cy, d, n):
     """A chevron pointing d (-1 left, 1 right) over how many ships are off that
-    way (touch the arrows to scroll)."""
-    w, h = 9, 16
+    way (drag the row, or touch this, to see them)."""
+    w, h = 12, 20
     path = QPainterPath()
     path.moveTo(cx - d * w, cy - 14 - h)
     path.lineTo(cx + d * w, cy - 14)
@@ -2281,11 +2419,12 @@ def draw_header(p, r, s, market, view=None):
         return
     gap = 12
     sel = next((i for i, f in enumerate(market.fleet) if f.selected), None)
-    first, last = edgectl.fleet_window(len(market.fleet), sel)
-    ships = market.fleet[first:last]
-    n = len(ships)
-    more_l, more_r = first, len(market.fleet) - last
-    arrow = MORE_W if more_l or more_r else 0     # room for the "more" arrows
+    total = len(market.fleet)
+    scroll = edgectl.fleet_window(total, sel)
+    n = min(edgectl.FLEET_SHOWN, total)
+    more_l = math.ceil(scroll - 0.01)
+    more_r = total - n - math.floor(scroll + 0.01)
+    arrow = MORE_W if total > n else 0            # room for the "more" arrows
     bw = min(SHIP_W, (right - left - 2 * arrow - gap * (n - 1)) / n)
     x = right - arrow - n * bw - (n - 1) * gap
     cy = r.top() + r.height() / 2
@@ -2293,12 +2432,26 @@ def draw_header(p, r, s, market, view=None):
         more_arrow(p, x - arrow / 2, cy, -1, more_l)
     if more_r:
         more_arrow(p, right - arrow / 2, cy, 1, more_r)
-    for f in ships:
-        br = QRectF(x, r.top() + 12, bw, r.height() - 24)
+    row = QRectF(x, r.top() + 12, n * bw + (n - 1) * gap, r.height() - 24)
+    if view is not None and total > n:
+        view.fleet_row = row, bw + gap
+        if more_l:
+            view.hits.append((QRectF(x - arrow, row.top(), arrow, row.height()),
+                              lambda: edgectl.scroll_fleet(-1)))
+        if more_r:
+            view.hits.append((QRectF(right - arrow, row.top(), arrow, row.height()),
+                              lambda: edgectl.scroll_fleet(1)))
+    p.save()
+    p.setClipRect(row.adjusted(-2, -2, 2, 2), Qt.IntersectClip)
+    for i, f in enumerate(market.fleet):
+        br = QRectF(x + (i - scroll) * (bw + gap), row.top(), bw, row.height())
+        seen = br.intersected(row)
+        if seen.width() < 1:
+            continue
         draw_ship_button(p, br, f)
         if view is not None:
-            view.hits.append((br, lambda ship=f.ship: view.choose_ship(ship)))
-        x += bw + gap
+            view.hits.append((seen, lambda ship=f.ship: view.choose_ship(ship)))
+    p.restore()
 
 
 ROW_H = 60
@@ -2547,9 +2700,9 @@ def draw_system(p, r, market):
 
 
 def draw_bargains(p, r, market):
-    board_frame(p, r, "LOCAL BARGAINS", market, "vs UEX average")
+    board_frame(p, r, "LOCAL BARGAINS", market, "cheap here, best yield")
     if not market.bargains:
-        msg = "Nothing here is under its average price" if market.runs else ""
+        msg = "Nothing here sells for more elsewhere" if market.runs else ""
         text(p, r.center().x(), r.center().y() + 30, msg, 28, MUTED, bold=False)
         return
     column_heads(p, r, "PRICE HERE / SCU")
@@ -2557,8 +2710,8 @@ def draw_bargains(p, r, market):
         run = b.run
         where, trip = trip_text(run)
         board_row(p, r, i, run,
-                  [(money(run.buy), PRICE_PX, TEXT), (f" ▼{b.discount:.0f}%", 28, UP)],
-                  f"avg {money(b.average)} · → {where} {money(run.sell)} · {trip}",
+                  [(money(run.buy), PRICE_PX, TEXT), (f" ▲{b.yield_pct:.0f}%", 28, UP)],
+                  f"→ {where} {money(run.sell)} · {trip}",
                   load_text(run), per_hour_text(run))
 
 
@@ -2630,6 +2783,8 @@ def draw_idle(p, view):
         status = s.status if s is not None else "starting"
         text(p, cx, cy - 50, "WAITING FOR STAR CITIZEN", 64, MUTED)
         text(p, cx, cy + 40, f"telemetry: {status}", 36, DIM, bold=False)
+        if view.rail != "off":
+            text(p, cx, cy + 110, "touch a page to look at it without the game", 30, DIM, bold=False)
         return
     if s.menu_open:
         text(p, cx, cy, "LOADING" if s.game_state == "LOADING" else "MAIN MENU", 64, MUTED)
@@ -2667,6 +2822,9 @@ def paint(p, w, h, view):
     if inner is not None:                # back out of the page, beside it
         p.setTransform(inner.inverted()[0], True)
         view.hits = [(inner.mapRect(r), act) for r, act in view.hits]
+        if view.fleet_row is not None:
+            row, step = view.fleet_row
+            view.fleet_row = inner.mapRect(row), step * inner.m11()
         draw_rail(p, view)
     draw_hit(p, view.hit_flash)
     draw_toast(p, edgectl.current_toast())
@@ -2682,27 +2840,46 @@ def rail_transform(side):
 
 
 def draw_rail(p, view):
-    """The touch buttons: the four pages for where you are (in a ship: FLIGHT,
-    MINING, SALVAGE, MARKET; on foot: LOADOUT, PLACE, VITALS, MARKET), the
-    one showing lit. The same as the page hotkeys."""
+    """The touch buttons: where you are (ON FOOT, or the ship you're in; without
+    the game, touch it for the other set), the four pages for that, and
+    HUD."""
     s = view.s
     if s is None:
         return
-    m, gap = 24, 16
+    m, gap, hh = 24, 12, 84
     x = m if view.rail == "left" else W - RAIL_W
-    bw, bh = RAIL_W - m, (H - 2 * m - 3 * gap) / 4
-    now = view.mode or edgectl.mode(s)
-    for i, mode in enumerate(edgectl.modes(s)):
-        r = QRectF(x, m + i * (bh + gap), bw, bh)
-        lit = mode == now
+    bw = RAIL_W - m
+    sd = edgectl.side(s)
+    r = QRectF(x, m, bw, hh)
+    if sd == "off":
+        panel(p, r)
+        top, name, col = "GAME OFF", "SHIP ⇄" if edgectl.off_side == "seat" else "ON FOOT ⇄", TEXT
+        view.hits.append((r, lambda: edgectl.flip_side(view.s)))
+    else:                                    # a plain label: nothing to touch
+        seat = sd == "seat"
+        top, col = ("IN SHIP", ON) if seat else ("YOU ARE", INFO)
+        name = view.ship_name(s.ship_class or "SHIP").upper() if seat else "ON FOOT"
+    text(p, r.center().x(), r.top() + 22, top, 18, MUTED)
+    text(p, r.center().x(), r.top() + 54, elide(p, name, fit(p, name, 32, bw - 16, 20), bw - 16, True),
+         fit(p, name, 32, bw - 16, 20), col)
+    modes = edgectl.modes(s)
+    now = view.mode
+    y = m + hh + gap
+    bh = (H - m - y - len(modes) * gap) / (len(modes) + 1)
+
+    def button(label, sub, lit, action):
+        nonlocal y
+        r = QRectF(x, y, bw, bh)
         panel(p, r, QColor("#16304d") if lit else PANEL, ACCENT if lit else EDGE)
-        name = edgectl.MODE_NAMES[mode]
-        text(p, r.center().x(), r.center().y() - 16, name, fit(p, name, 40, bw - 24, 20),
+        text(p, r.center().x(), r.center().y() - 14, label, fit(p, label, 36, bw - 24, 20),
              TEXT if lit else MUTED)
-        sub = edgectl.MODE_SUBS.get(mode, "")
-        text(p, r.center().x(), r.center().y() + 28, sub, fit(p, sub, 22, bw - 20, 14),
+        text(p, r.center().x(), r.center().y() + 26, sub, fit(p, sub, 20, bw - 20, 14),
              ACCENT if lit else MUTED, bold=False)
-        view.hits.append((r, lambda i=i: edgectl.choose(view.s, i)))
+        view.hits.append((r, action))
+        y += bh + gap
+    for mode in modes + edgectl.EXTRA_MODES:
+        button(edgectl.MODE_NAMES[mode], edgectl.MODE_SUBS.get(mode, ""), mode == now,
+               lambda mode=mode: edgectl.show(view.s, mode))
 
 
 def draw_page(p, w, h, view):
@@ -2711,6 +2888,7 @@ def draw_page(p, w, h, view):
     p.setRenderHint(QPainter.TextAntialiasing)
     p.fillRect(QRectF(0, 0, w, h), BG)
     view.hits = []
+    view.fleet_row = None
     view.screens = []
     k = min(w / W, h / H)
     p.translate((w - W * k) / 2, (h - H * k) / 2)
@@ -2723,10 +2901,13 @@ def draw_page(p, w, h, view):
         return False
     from . import edge_pages
     page = edge_pages.PAGES.get(view.mode)
-    if page is not None and view.s is not None and view.s.live:
+    if view.mode in edgectl.EXTRA_MODES:
+        from . import hud_pages
+        page = hud_pages.draw_hud
+    if page is not None and view.s is not None:
         page(p, view)
         return True
-    if not view.flying:
+    if not view.flying and view.mode != "flight":      # flight without the game: blank dials
         draw_idle(p, view)
         return False
     m, gap = 24, 20
@@ -2912,7 +3093,8 @@ class EdgeWindow(QWidget):
         self.view = View(uex, catalog, items)
         self.view.rail = rail
         edgectl.active = True
-        self.setWindowTitle("StarEdge: Xeneon Edge")
+        self.windowed = windowed
+        self.setWindowTitle("StarEdge: Edge pages" if windowed else "StarEdge: Xeneon Edge")
         self.setAttribute(Qt.WA_OpaquePaintEvent)
         if not windowed:
             self.setAttribute(Qt.WA_ShowWithoutActivating)
@@ -2927,6 +3109,8 @@ class EdgeWindow(QWidget):
         self.reserved = False
         if windowed:
             self.resize(W // 2, H // 2)
+            from PySide6.QtGui import QGuiApplication
+            winplace.restore(self, "edge", QGuiApplication.instance())
             self.show()
         elif placement.window == placement.screen.geometry():
             self.setGeometry(placement.window)
@@ -2934,7 +3118,7 @@ class EdgeWindow(QWidget):
         else:                       # a bar, the desktop kept round it
             self.setGeometry(placement.window)
             from . import platform as plat
-            if hasattr(plat, "reserve_bar") and placement.dock != "center":
+            if hasattr(plat, "reserve_bar") and placement.reserves:
                 try:      # before showing: window managers take panels as they map
                     self.reserved = plat.reserve_bar(self, placement.dock)
                 except Exception as e:
@@ -2967,18 +3151,38 @@ class EdgeWindow(QWidget):
             p.drawImage(0, 0, render(self.view, w, h, tint))
         p.end()
 
-    def mousePressEvent(self, ev):
-        """A touch (Qt turns touches into mouse presses): buttons on the board."""
-        tr, w, h = self._bar()
+    def _at(self, ev):
+        """Where an event is, in design coordinates."""
+        _tr, w, h = self._bar()
         x, y = ev.position().x(), ev.position().y()
         if self.pl is not None:
             x, y = self.pl.to_bar(x, y)
-        x, y = to_design(w, h, x, y)
-        if 0 <= x <= W and 0 <= y <= H and self.view.touch(x, y):
+        return to_design(w, h, x, y)
+
+    def mousePressEvent(self, ev):
+        """A touch (Qt turns touches into mouse events): buttons on the board,
+        or the start of a drag."""
+        x, y = self._at(ev)
+        was = edgectl.mode(self.view.s)
+        if 0 <= x <= W and 0 <= y <= H and self.view.press(x, y):
             self.tick()
+        log.info("touch: at %d, %d on %s: %s -> %s", x, y, self.screen().name(), was, self.view.mode)
+        ev.accept()
+
+    def mouseMoveEvent(self, ev):
+        if self.view.drag(self._at(ev)[0]):
+            self.update()
+        ev.accept()
+
+    def mouseReleaseEvent(self, ev):
+        self.view.release()
+        self.tick()
         ev.accept()
 
     def closeEvent(self, ev):
+        self.timer.stop()
+        if self.windowed:
+            winplace.track(self, "edge", closing=True)
         if self.reserved:
             from . import platform as plat
             try:

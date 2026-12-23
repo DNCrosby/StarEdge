@@ -61,6 +61,9 @@ _PYRO_L = re.compile(r"\bP([1-6])[-_ ]L([1-5])\b", re.I)
 _JUMP = re.compile(r"\bJP[-_ ]?(" + "|".join(SYSTEMS) + ")(" + "|".join(SYSTEMS) + r")\b", re.I)
 
 
+_GATEWAY = re.compile(r"^\W*(" + "|".join(SYSTEMS) + r")[-_ ]+Gateway\W*$", re.I)
+
+
 def _norm(s):
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
@@ -90,13 +93,26 @@ def _keys(t):
 def match_terminals(names, terminals):
     """Commodity terminals at the most specific of names (widest first), as
     (place label, [terminal]); (None, []) when none match."""
-    for raw in reversed([n for n in names if n]):
-        found = _match_one(raw, terminals)
+    names = [n for n in names if n]
+    for i, raw in reversed(list(enumerate(names))):
+        found = _match_gateway(raw, names[:i], terminals) or _match_one(raw, terminals)
         if found:
             place = _place(found[0])
             same = [t for t in terminals if _place(t) == place]
             return place, same[:MAX_TERMINALS]
     return None, []
+
+
+def _match_gateway(raw, wider, terminals):
+    """'Pyro Gateway' in 'Stanton System': UEX's 'Pyro Gateway (Stanton)'.
+    There's one of that name in each system that has a jump there."""
+    m = _GATEWAY.match(raw)
+    here = m and next((s for n in wider for s in SYSTEMS
+                       if _norm(n) in (s.lower(), s.lower() + "system")), None)
+    if not here:
+        return []
+    place = f"{m[1].capitalize()} Gateway ({here})"
+    return [t for t in terminals if _place(t) == place]
 
 
 def _match_one(raw, terminals):
@@ -221,6 +237,8 @@ def best_runs(rows, terminals, capacity=None, wallet=None, n=MAX_RUNS,
                         trip_minutes(gm, scu)))
     if by == "per_hour" and capacity:
         runs.sort(key=lambda x: -(x.per_hour or 0))
+    elif by == "margin":
+        runs.sort(key=lambda x: (-x.margin, x.buy))
     else:
         runs.sort(key=lambda x: (-x.profit, x.minutes))
     out, seen = [], {}
@@ -238,29 +256,34 @@ def best_runs(rows, terminals, capacity=None, wallet=None, n=MAX_RUNS,
 
 @dataclass
 class Bargain:
-    """A commodity cheaper here than UEX's average, and where to sell it."""
-    run: Run                # the best trip for it (by aUEC per hour)
-    average: float          # UEX's average buy price, all terminals
+    """A commodity sold here, with the trip that pays most back on it."""
+    run: Run                # the trip with the best yield (sell / buy)
+    average: float | None   # UEX's average buy price, all terminals (for reference)
 
     @property
-    def discount(self):     # percent under the average
-        return (1 - self.run.buy / self.average) * 100
+    def yield_pct(self):    # percent gained on what you pay
+        return self.run.margin
+
+    @property
+    def discount(self):     # percent under the average (negative: over), or None
+        return (1 - self.run.buy / self.average) * 100 if self.average else None
 
 
 def bargains(rows, terminals, averages, capacity=None, wallet=None, n=MAX_RUNS,
              dock_only=False):
-    """Commodities priced under their average here, best discount first."""
+    """What's cheapest to buy here for the most it sells for: per commodity
+    the trip with the best yield (sell / buy), highest yield first, the
+    cheaper one first on a tie."""
     by_commodity = {}
     for r in rows:
         by_commodity.setdefault(r.get("id_commodity"), []).append(r)
     out = []
     for cid, rs in by_commodity.items():
-        avg = averages.get(cid)
-        best = best_runs(rs, terminals, capacity, wallet, n=1, by="per_hour",
+        best = best_runs(rs, terminals, capacity, wallet, n=1, by="margin",
                          dock_only=dock_only)
-        if avg and best and best[0].buy < avg:
-            out.append(Bargain(best[0], avg))
-    out.sort(key=lambda b: -b.discount)
+        if best:
+            out.append(Bargain(best[0], averages.get(cid)))
+    out.sort(key=lambda b: (-b.yield_pct, b.run.buy))
     return out[:n]
 
 

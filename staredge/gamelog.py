@@ -204,27 +204,48 @@ class LogExtras:
         now = time.time()
         with self.lock:
             here = tuple(h for h in (here or [self.location]) if h)
+            seen = self._screen_terms()
+            for mid, d in seen.items():           # pickups the log doesn't name
+                if d.get("pickups"):
+                    self.missions.screen_pickups(mid, d["pickups"])
+                if d.get("drops"):                # "Ruin Station" where it says "Pyro System"
+                    self.missions.screen_drops(mid, d["drops"])
             missions = [m for m in self.missions.active() if m.id not in self.prefs.hidden]
             terms, deadlines = {}, {}
             for m in missions:
                 t = self.info.terms(m.template)
+                sc = seen.get(m.id) or {}         # read off the screen (contractshot.py)
+                reward = sc.get("reward") or t.reward
+                minutes = sc.get("minutes") or (None if sc.get("no_limit") else t.minutes)
                 _, rep, bp = clean_title(m.title)
-                terms[m.id] = (t.reward, rep, bp)
-                if t.minutes:
-                    deadlines[m.id] = (m.accepted + t.minutes * 60 - now) / 60
-            key = (here, cap, tuple(terms.items()),
-                   tuple((m.id, m.title, tuple((o.id, o.text, o.done) for o in m.objectives.values()))
+                terms[m.id] = (reward, rep, bp)
+                if minutes:
+                    deadlines[m.id] = (m.accepted + minutes * 60 - now) / 60
+            ships = self.prefs.fleet_holds()
+            key = (here, cap, tuple(ships), tuple(terms.items()),
+                   tuple((m.id, m.title, tuple((o.id, o.text, o.place, o.done) for o in m.objectives.values()))
                          for m in missions),
                    int(now // 60) if deadlines else 0)
             if key == self._route_key:
                 return self._route
             try:
-                route = plan_route(missions, list(here), cap, deadlines=deadlines, terms=terms)
+                route = plan_route(missions, list(here), cap, deadlines=deadlines, terms=terms, ships=ships)
             except Exception:
                 log.exception("route planning failed")
                 route = Route()
             self._route_key, self._route = key, route
             return route
+
+    def _screen_terms(self):
+        """contractshot.py's file, read again when it changes."""
+        from .contractshot import FILE, load
+        try:
+            mt = FILE.stat().st_mtime
+        except OSError:
+            return {}
+        if getattr(self, "_screen_at", None) != mt:
+            self._screen_at, self._screen = mt, load()
+        return self._screen
 
     def _event(self, at, kind, text):
         """Call with the lock held."""

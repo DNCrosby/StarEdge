@@ -8,9 +8,9 @@ both or just one:
 |---|---|---|
 | **What** | small see-through panels over the game | full pages of instruments and prices |
 | **Where** | on your game monitor | on its own screen: a **Corsair Xeneon Edge** (2560×720 touch screen), or a bar on any other monitor |
-| **Shows** | server health, contract route, scan signatures | flight, mining, salvage, cargo market, loadout, place, vitals |
-| **Controlled with** | keyboard hotkeys (Ctrl+Alt+1 … 5) | touch buttons beside the page |
-| **Turn it off** | each panel with its hotkey, all of them under Options | **Turn off** on the control window's Status tab |
+| **Shows** | server health, contract route, scan signatures | flight, mining, salvage, cargo market, loadout, place, vitals, the HUD's switches and your cargo ship |
+| **Controlled with** | keyboard hotkeys (right Ctrl with `;` `'` `\` `.` `8` `-` `=`), or the Edge's HUD page | touch buttons beside the page |
+| **Turn it off** | each panel with its hotkey, all of them under Options | untick **Enabled** on the control window's Status tab |
 
 ![The HUD over the game on the monitor, and the Edge's pages on their own screen under it](docs/overview.png)
 
@@ -52,15 +52,31 @@ on `windows11`.
 
 | Panel | Hotkey | Shows |
 |---|---|---|
-| **Server health** | Ctrl+Alt+1 | server FPS, ping and packet loss with their last minutes, frame times, your PC's FPS and VRAM |
-| **Contract route** | Ctrl+Alt+2 | your open contracts as one route: where to load and drop what, time, payout, aUEC per hour. Ctrl+Alt+4 steps through each contract's objectives |
-| **Scan signature** | Ctrl+Alt+5 | in scan, mining and salvage mode, what the signature you aim at is (17,925 = 5 × Gold), what it sells for and the last few seen |
+| **Server health** | Ctrl+; | server FPS, ping and packet loss with their last minutes, players on the shard and server, frame times, your PC's FPS and VRAM |
+| **Contract route** | Ctrl+' | your open contracts as one route: where to load and drop what, time, payout, aUEC per hour. Ctrl+. steps through each contract's objectives |
+| **Scan signature** | Ctrl+\ | in scan, mining and salvage mode, what the signature you aim at is (17,925 = 5 × Gold), what it sells for and the last few seen |
 
 - Clicks go through the panels. They follow the game window and hide when it
   isn't running. Play in borderless windowed mode, not exclusive fullscreen.
-- **Ctrl+Alt+3** swaps the panels' sides.
+- **Ctrl+8** swaps the panels' sides.
 - The scan panel needs OCR (optional). The signatures are community values in
-  `staredge/scanhud.py`: check them after a patch.
+  `staredge/scanhud.py`: check them after a patch. A number that isn't a known
+  rock says so; the last 30 pictures of those stay in `scan_shots` in the state
+  folder, on your PC only.
+- With OCR, a contract's payout, time limit and pickups are read off the
+  contract page when you accept it (`contract_shots` in the state folder keeps
+  the last 30). Otherwise the payout is the wiki's minimum.
+- **Player counts** are read when you ask: **Ctrl+-**, REFRESH on the Edge's HUD
+  page, or the button on the Status tab (needs OCR). The game shows them only
+  with `r_displayinfo 3`, so StarEdge types that into the game's console, reads
+  the screen and types `r_displayinfo 0`: about 2 seconds. It's the only thing
+  StarEdge ever types into the game, and never by itself. If you have the
+  display on already it only reads.
+- **Every panel starts off.** Store the ones you want on the Status tab and
+  recall them there or with **Ctrl+=**. After a crash they come back as they
+  were; *When StarEdge starts* changes that.
+- When the hold is too small for the contracts, the route says how many trips it
+  takes and which ship of your cargo fleet would do it in one.
 - On Linux it's an X11 window, on Windows a topmost click-through window.
 
 The HUD doesn't need an Edge: with the Edge display off it's all you see.
@@ -69,7 +85,8 @@ The HUD doesn't need an Edge: with the Edge display off it's all you see.
 
 Four pages for when you're seated in a ship and four for on foot. Pick one
 with the **touch buttons** beside the page; they change over when you sit
-down or get up.
+down or get up, and the label above them says ON FOOT or which ship you're in. The
+fifth button, HUD, is always there.
 
 | In a ship | |
 |---|---|
@@ -85,6 +102,20 @@ down or get up.
 | **VITALS**: health, O₂, food, water, heart, money | ![VITALS](docs/edge_vitals.png) |
 | **MARKET**: the UEX cargo market | ![MARKET](docs/edge_market.png) |
 
+| Always there | |
+|---|---|
+| **HUD**: switches for the panels over the game, their sides, whose objectives show; the server, players, your PC, the cargo ship, the scan | ![HUD](docs/edge_hud.png) |
+
+- **HUD:** ◀ ▶ step through your cargo fleet, and the contract route over the game
+  is planned again for that ship's hold. Touch the ship's name to go back to the
+  one you last flew.
+- **MARKET** compares your cargo ships (Options > Cargo fleet): tap one to plan
+  for it, drag the row left or right (or touch the arrow at its end) to see the
+  others, biggest hold first.
+- **HIT** flashes when the shields or hull drop. Shields that go down because
+  you switched them off, changed to NAV or powered the ship down don't count.
+- **Without the game** touch the label above the buttons for the ship or the on-foot pages. Prices work; the
+  instruments are blank.
 - **Until you pick, the Edge picks:** the ship's job seated (MINING in a
   Prospector, MOLE, Golem…, SALVAGE in a Vulture, Reclaimer, Fortune, else
   FLIGHT), the market on foot. Each side keeps its own pick.
@@ -92,14 +123,19 @@ down or get up.
   Star Citizen to **borderless window**: in the other modes a touch pulls the
   mouse out of the game. If you can't, give the pages hotkeys in the Hotkeys
   tab.
-- **On / off** at any time with **Turn off** on the Status tab or in the tray
-  menu, remembered for next time. Off leaves only the HUD and the hotkeys.
-- **Where:** the Xeneon Edge when it's connected, or a **bar on any
-  monitor** you pick: the Edge's 32:9 shape across the monitor's whole
-  width (or height), docked top / bottom / left / right / centre, turned 0,
-  90, 180 or 270°, the rest of the monitor blacked out or left to the
-  desktop (Options > Xeneon Edge; `staredge/bar.py`). With neither, the
-  HUD and hotkeys still work.
+- **On / off** at any time with the **Enabled** box on the Status tab or in the
+  tray menu, remembered for next time. Off leaves only the HUD and the hotkeys.
+- **Where:** the Xeneon Edge when it's connected, or part of **any other
+  monitor** (Options > Show it on): all, three quarters, half, a third or a
+  quarter of its width in the Edge's 32:9 shape, along a side, in a corner or
+  in the middle, turned 0, 90, 180 or 270°. The rest is left to the desktop or
+  blacked out (`staredge/bar.py`). With neither, the HUD and hotkeys still
+  work.
+- **KDE Plasma on Wayland** can send the Edge's touches to another monitor
+  (its touch panel and screen report different sizes), so StarEdge sets the
+  panel's screen when it starts. KDE also gives the focus to the window you
+  touch, away from the game: press **Set up touch on the Edge** on the Status
+  tab once, which adds a window rule.
 - **Toasts:** every hotkey says what it did across the bottom of the Edge
   for a moment ("SERVER PANEL ON", "HAUL WITH CATERPILLAR · 3 of 7").
 - Night lighting, the quantum jump log, OCR (optional) and the UEX market
@@ -110,7 +146,19 @@ down or get up.
 ![Status tab](docs/status.png)
 
 What's connected, what still needs setting up, and the Edge display's
-**Turn off / Turn on** button. Closing it quits StarEdge.
+**Enabled** box. Closing it quits StarEdge.
+
+It opens where you left it, but never on the Edge (`staredge/winplace.py`). On
+KDE Plasma (Wayland) that takes a window rule, which StarEdge adds.
+
+**Start the demo** shows everything without the game: a made-up flight on the
+Edge, and all three HUD panels on your main monitor. **Stop the demo** goes
+back.
+
+**The Edge tab** has the Edge's pages live, to click with the mouse: what you
+pick there shows on the Edge too. It also works with the Edge off or without one.
+
+![Edge tab](docs/edge_tab.png)
 
 ## Hotkeys
 
@@ -118,16 +166,21 @@ What's connected, what still needs setting up, and the Edge display's
 
 | Default | Does | Was on the Stream Deck XL |
 |---|---|---|
-| Ctrl+Alt+1 | server health panel on / off | HUD page: SERVER |
-| Ctrl+Alt+2 | contract route panel on / off | HUD page: ROUTE |
-| Ctrl+Alt+3 | swap the panels' sides | HUD page: SWAP SIDES |
-| Ctrl+Alt+4 | objectives: next contract (all, 1, 2, …, all) | HUD page: OBJECTIVES |
-| Ctrl+Alt+Shift+4 | objectives: previous contract | HUD page: PREV |
-| Ctrl+Alt+5 | scan signature panel on / off (needs OCR) | HUD page: SCAN |
-| Ctrl+Alt+, | cargo fleet: previous ship (bigger hold) | fleet keys: ◀ |
-| Ctrl+Alt+. | cargo fleet: next ship (smaller hold) | fleet keys: ▶ |
-| Ctrl+Alt+/ | cargo fleet: back to the ship last flown | fleet keys: HAUL WITH |
-| none | Edge page 1 … 4 (touch buttons), Edge display on / off (control window) | left column, red keys |
+| Ctrl+; | server health panel on / off | HUD page: SERVER |
+| Ctrl+' | contract route panel on / off | HUD page: ROUTE |
+| Ctrl+\ | scan signature panel on / off (needs OCR) | HUD page: SCAN |
+| Ctrl+8 | swap the panels' sides | HUD page: SWAP SIDES |
+| Ctrl+- | read the player counts (needs OCR) | HUD page: REFRESH |
+| Ctrl+= | recall the stored panels | Status tab: Recall |
+| Ctrl+. | objectives: next contract (all, 1, 2, …, all) | HUD page: OBJECTIVES |
+| none | objectives: previous contract | HUD page: PREV |
+| none | cargo fleet: previous / next ship, back to the ship last flown (touch the ships on MARKET) | fleet keys |
+| none | Edge page 1 … 4, HUD (touch buttons), Edge display on / off (control window) | left column, red keys |
+
+Use the **right** Ctrl: the left one is strafe down. No bind of Star Citizen
+5.0 uses these keys, alone or with others. (Up to 0.2.0 they were Ctrl+Alt with
+the numbers, which the game can read as Alt+1 to 3: mining consumables and
+target pins.)
 
 Change them in the control window's **Hotkeys** tab: pick a command, **Set…**
 and press the combo (or type it: `ctrl+alt+kp1`). **Test** runs a command
@@ -136,8 +189,8 @@ without the hotkey. They're saved in `hotkeys.json` in the config folder
 
 ### The checks
 
-Each hotkey is checked against Star Citizen's keyboard binds (the defaults
-in `staredge/scbinds.py`, plus every keyboard rebind in your channel's
+Each hotkey is checked against Star Citizen's keyboard binds (the defaults,
+plus every keyboard rebind in your channel's
 `user/client/0/Profiles/default/actionmaps.xml`), the desktop's own
 shortcuts, and the other hotkeys:
 
@@ -152,28 +205,28 @@ depends on the platform: on Linux StarEdge reads the keyboard beside the
 game, so **both** act; on Windows the hotkey is taken before the game sees
 it, so that game bind **stops working** while StarEdge runs.
 
-The defaults marked "verified" in `scbinds.py` were read from the game's
-`defaultProfile.xml` (4.10) for sc-deck; the rest are best known
-(`[game default, best known]` in the warning). The three overlay defaults
-Ctrl+Alt+1 … 3 get a *caution* because LAlt+1 … 3 are listed as "pin
-target", one of the best-known ones: check in game, and correct
-`DEFAULTS` if it's wrong.
+The game's defaults are in `staredge/gamebinds.py`, read from its own
+`defaultProfile.xml` (5.0). A later patch can change them.
 
 Hotkeys follow key **positions** (a US layout's names): on another layout
-`Ctrl+Alt+,` is the key where US keyboards have the comma.
+`Ctrl+;` is the key where US keyboards have the semicolon.
 
 ## Download
 
-[Releases](https://github.com/DNCrosby/StarEdge/releases) have StarEdge as a
-folder that needs nothing installed, Python included:
+[Releases](https://github.com/DNCrosby/StarEdge/releases) have an installer for
+Windows, and StarEdge as a folder that needs nothing installed, Python included:
 
 | Download | For |
 |---|---|
-| `StarEdge-…-windows-x64.zip` | Windows 11 or 10 |
+| `StarEdge-…-windows-x64-setup.exe` | Windows 11 or 10: the installer, with OCR to tick |
+| `StarEdge-…-windows-x64.zip` | Windows without installing |
 | `StarEdge-…-linux-x64.tar.gz` | Linux (glibc 2.35 or later) |
 | the same with `-ocr` | with OCR, which the scan signature panel needs (bigger) |
 
-Unpack it anywhere and start `StarEdge.exe` (Windows) or `StarEdge` (Linux).
+The installer needs no administrator rights or internet: everything is inside,
+OCR too. Run it again to add or remove OCR; uninstall from Windows' settings.
+
+The others: unpack anywhere and start `StarEdge.exe` (Windows) or `StarEdge` (Linux).
 `WINDOWS.md` / `LINUX.md` inside say what each system needs. To remove it,
 delete the folder. Settings are kept apart (see Files).
 
@@ -181,7 +234,7 @@ delete the folder. Settings are kept apart (see Files).
 into both branches, push, then `git tag v0.1.0 && git push origin v0.1.0` with
 that version. `.github/workflows/release.yml` builds and tests the downloads on
 Windows and Linux and publishes them. To build one yourself see
-`tools/package/build.py`.
+`tools/package/build.py`, and `installer.py` there for the installer.
 
 ## Star Citizen setup
 
@@ -208,9 +261,9 @@ isn't in git).
 
 ```
 staredge                 live: telemetry, the Edge, the overlay, hotkeys
-staredge --demo          synthetic telemetry, no game needed
+staredge --demo          the demo: made-up telemetry and HUD, no game needed
 staredge --edge-window   its pages in an ordinary window (to try them)
-staredge --display DP-2 --rotation 90 --dock right --background desktop
+staredge --display DP-2 --size 50 --dock bottom-right
                          a bar on that monitor
 staredge --hidden        start in the tray
 staredge --help          everything else (each option overrides settings.json once)
@@ -241,16 +294,16 @@ night lighting, maps, OCR regions) and caches, if there are any.
 | | |
 |---|---|
 | `app.py` | the app: data, Edge window, overlay process, hotkeys, tray |
-| `control.py` | control window: Status, Hotkeys, Options, Log |
+| `control.py` | control window: Status, Edge, Hotkeys, Options, Log |
 | `commands.py` | what hotkeys do (add one here) |
 | `hotkeys.py`, `keynames.py`, `scbinds.py` | hotkey file, combos, the checks, Star Citizen's binds |
-| `edge.py`, `edge_pages.py`, `edgectl.py`, `ledfont.py`, `night.py` | the Edge |
+| `edge.py`, `edge_pages.py`, `hud_pages.py`, `edgetab.py`, `mininglaser.py`, `edgectl.py`, `ledfont.py`, `night.py` | the Edge |
 | `bar.py` | which display, and the bar's place, size and rotation |
 | `overlay.py`, `serverhud.py`, `scanhud.py` | the overlay and the files that drive it |
 | `telemetry.py`, `protos.py`, `state.py`, `situation.py`, `demo.py` | telemetry |
 | `gamelog.py`, `missions.py`, `plan.py`, `starmap.py`, `contractinfo.py`, `loadout.py` | Game.log, contracts and the route |
 | `uex.py`, `fleet.py`, `items.py`, `wiki.py` | UEX and the wiki |
-| `ocr.py`, `screen.py`, `qtlog.py` | OCR, the game window, the jump log |
+| `ocr.py`, `contractshot.py`, `screen.py`, `qtlog.py` | OCR, contract payouts off the screen, the game window, the jump log |
 | `gamesetup.py`, `settings.py`, `paths.py` | setup checks, options, folders |
 | `platform/` | the OS backend (per branch) |
 
@@ -258,7 +311,6 @@ night lighting, maps, OCR regions) and caches, if there are any.
 
 - On a real Edge and in a real game: the app has only run against demo
   telemetry so far, with simulated touches and key presses.
-- The best-known default binds in `scbinds.py` (and whether Star Citizen
-  acts on LAlt+N when Ctrl+Alt+N is pressed).
+- Whether Star Citizen acts on LAlt+N when Ctrl+Alt+N is pressed.
 - Windows with the game: every release build is tested on Windows by GitHub
   (drawing, hotkeys, screen capture, OCR), but not beside Star Citizen.

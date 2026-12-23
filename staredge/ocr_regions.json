@@ -134,23 +134,35 @@
   "max_width": 1280
  },
  "mining": {
-  "_checked": "NOT CHECKED YET: box and label words are a first guess at the 4.x / 5.0 mining HUD (laser power, the scan readout of the rock in your sights, the ore hold). Read a screenshot with tools/ocr_probe.py --image and fix box / words here or in ~/.config/sc-deck/ocr_regions.json.",
+  "_checked": "LIVE 5.0, Gatac Hyun, 5120x1440: SCAN RESULTS right of the reticle (MASS / RESISTANCE / INSTABILITY, each with a module's signed percentage before the value), and in fracture mode the laser's throttle as '32%' over LASER INTENSITY, beside the right arc. Not THRUST (the ship's) nor 'Laser Power (+35%)' (a module's bonus). alt_boxes: most of the screen, for other cockpits. Under COMPOSITION, a row per material: share, name, quality (5.60% ASLARITE (RAW) 602).",
   "when": "mining",
   "area": "16:9",
   "box": [
-   0.18,
-   0.12,
-   0.92,
-   0.96
+   0.6,
+   0.22,
+   0.82,
+   0.56
+  ],
+  "alt_boxes": [
+   [
+    0.18,
+    0.12,
+    0.92,
+    0.96
+   ]
   ],
   "extract": "fields",
+  "none": [
+   "no data"
+  ],
   "fields": {
    "mining_laser": {
     "words": [
-     "laser power",
-     "power"
+     "intensity"
     ],
-    "kind": "percent"
+    "kind": "percent",
+    "at": "above",
+    "keep": true
    },
    "rock_mass": {
     "words": [
@@ -162,20 +174,48 @@
     "words": [
      "resistance"
     ],
-    "kind": "percent"
+    "kind": "signed_percent",
+    "mod": "rock_resistance_mod"
    },
    "rock_instability": {
     "words": [
      "instability"
     ],
-    "kind": "number"
+    "kind": "decimal",
+    "mod": "rock_instability_mod"
    },
    "rock_quality": {
     "words": [
-     "quality"
+     "composition"
     ],
-    "kind": "number"
-   },
+    "kind": "best",
+    "mod": "rock_quality_of"
+   }
+  },
+  "every": 1.0,
+  "ttl": 3.0,
+  "max_width": 1600
+ },
+ "mining_cargo": {
+  "_checked": "LIVE 5.0, Gatac Hyun, 5120x1440: CARGO 18.19/32.00 SCU at the lower right of the centre; under it a row per material: 12.21 SCU ASLARITE (RAW) 287",
+  "when": "mining",
+  "area": "16:9",
+  "box": [
+   0.6,
+   0.64,
+   0.8,
+   0.9
+  ],
+  "alt_boxes": [
+   [
+    0.18,
+    0.12,
+    0.92,
+    0.96
+   ]
+  ],
+  "extract": "fields",
+  "fields": {
    "mining_hold": {
     "words": [
      "cargo",
@@ -184,10 +224,54 @@
      "hold"
     ],
     "kind": "amount"
+   },
+   "mining_items": {
+    "words": [
+     "cargo"
+    ],
+    "kind": "cargo"
    }
   },
-  "every": 1.5,
-  "ttl": 4.0,
+  "every": 3.0,
+  "ttl": 10.0,
+  "max_width": 1600
+ },
+ "mining_head": {
+  "_checked": "LIVE 5.0, Gatac Hyun, 5120x1440: 'ARBOR MH1 MINING LASER' at the lower left of the centre",
+  "when": "mining",
+  "area": "16:9",
+  "box": [
+   0.24,
+   0.66,
+   0.38,
+   0.74
+  ],
+  "alt_boxes": [
+   [
+    0.18,
+    0.12,
+    0.92,
+    0.96
+   ]
+  ],
+  "extract": "laser",
+  "every": 8.0,
+  "ttl": 30.0,
+  "max_width": 1600
+ },
+ "mining_modules": {
+  "_checked": "LIVE 5.0, Gatac Hyun, 5120x1440: MINING MODULES left of the reticle: STAMPEDE MODULE / OFFLINE / Laser Power (+35%)",
+  "when": "mining",
+  "area": "16:9",
+  "box": [
+   0.21,
+   0.27,
+   0.36,
+   0.46
+  ],
+  "extract": "module_bonus",
+  "every": 2.0,
+  "ttl": 6.0,
   "max_width": 1600
  }
 }

@@ -14,6 +14,8 @@ Prices are UEX's (the same `commodities_prices_all` the market uses).
 Maps are yours: put a picture in the config folder's maps/ (StarEdge > Open config folder) named after the
 place (new_babbage.png, port_tressler.jpg, ...).
 """
+import difflib
+import math
 import re
 import time
 
@@ -21,6 +23,7 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtCore import QPointF
 from PySide6.QtGui import QBrush, QColor, QImage, QLinearGradient, QPen
 
+from . import mininglaser, scanhud
 from . import situation as layout
 from .edge import (ACCENT, ALERT, BG, DIM, EDGE, H, INFO, MUTED, ON, PANEL, TEXT, W, WARN,
                    chip, drum_glass, drum_housing, draw_dial, draw_instrument, draw_roller, elide, fit, low_zones, panel,
@@ -136,8 +139,8 @@ def sales_note(at):
 
 ORE = QColor("#d9a441")          # the ore in the hold gauge
 QUALITY_MAX = 1000                # mineral quality scale (the game's 0..1000)
-INSTABILITY_MAX = 100             # instability dial's end (bigger readings pin it)
-MINING_TOP_H = 200                # the sell strip across the top, as the compass in flight
+INSTABILITY_MAX = 1000            # instability dial's end (bigger readings pin it)
+MINING_TOP_H = 240                # the sell strip across the top, as the compass in flight
 
 
 def draw_mining(p, view):
@@ -148,6 +151,7 @@ def draw_mining(p, view):
     read off the HUD by OCR (ocr_regions.json "mining") when it's set up."""
     s, uex = view.s, view.uex
     sc = getattr(s, "screen", None) or {}
+    HOLD.update(getattr(s, "ship_class", None), sc)
     sell_strip(p, QRectF(M, M, W - 2 * M, MINING_TOP_H), uex)
     top = M + MINING_TOP_H + 20
     h = H - top - M
@@ -159,9 +163,56 @@ def draw_mining(p, view):
     draw_mining_ship(p, ship_r, s, sc)
 
 
+class HoldMemory:
+    """What's in the ore hold, as last read off the HUD (which shows it only
+    with the mining head on): kept for when you fly off to sell it."""
+
+    def __init__(self):
+        self.ship, self.items, self.at, self.total = None, [], 0.0, None
+
+    def update(self, ship, sc, now=None):
+        now = time.time() if now is None else now
+        if ship != self.ship:
+            self.ship, self.items, self.at, self.total = ship, [], 0.0, None
+        items, hold = sc.get("mining_items"), sc.get("mining_hold")
+        if hold is None or (not items and hold[0] > 0.01):
+            return                            # not read, or a list that didn't read
+        self.items, self.at, self.total = hold_items(items or []), now, hold[0]
+
+
+HOLD = HoldMemory()
+
+
+def hold_items(rows):
+    """{material: SCU}-like [(name, scu)], most first, from the HUD's rows: the
+    same ore at two qualities is one, inert material is left out."""
+    known = {n.upper(): n for n in scanhud.ORES}
+    out = {}
+    for name, scu in rows:
+        bare = name.split("(")[0].strip()
+        if "INERT" in bare or "MATERIAL" in bare:
+            continue
+        near = difflib.get_close_matches(bare, known, 1, 0.75)
+        n = known[near[0]] if near else bare.capitalize()
+        out[n] = out.get(n, 0.0) + scu
+    return sorted(out.items(), key=lambda kv: -kv[1])
+
+
+def sell_tile(p, tile, code, value, where, sub, value_color=ON):
+    """One material: its code and price, then where it sells and a remark."""
+    p.setPen(QPen(QColor("#1c2733"), 2))
+    p.setBrush(QColor("#0b1016"))
+    p.drawRoundedRect(tile, 12, 12)
+    x, w = tile.left() + 18, tile.width() - 36
+    led_text(p, x, tile.top() + 25, code, 28, ACCENT)
+    led_text(p, x + w, tile.top() + 25, value, 28, value_color, "r")
+    sw = text(p, x + w, tile.top() + 60, sub, 18, MUTED, "r", bold=False) if sub else 0
+    scroll_text(p, x, tile.top() + 60, where, 20, w - sw - 12, TEXT)
+
+
 def sell_strip(p, r, uex):
-    """The best price per SCU for the top minerals in this system, as quote
-    tiles on a ticker board."""
+    """Two rows of tiles on a ticker board: what's in the ore hold and where it
+    sells best, then the best-paying minerals in this system."""
     p.setPen(QPen(EDGE, 2))
     p.setBrush(QColor("#06090d"))
     p.drawRoundedRect(r, 18, 18)
@@ -169,30 +220,49 @@ def sell_strip(p, r, uex):
         nothing(p, r, "Ore prices come from UEX", "switch the cargo market on in StarEdge's options")
         return
     system, sales, at = uex.sales("mining")
-    led_text(p, r.left() + 28, r.top() + 34, f"SELL IN {(system or '?').upper()}", 26, ACCENT)
-    text(p, r.right() - 28, r.top() + 34, sales_note(at) + " · best price / SCU", 20, MUTED,
-         "r", bold=False)
+    led_text(p, r.left() + 28, r.top() + 28, f"SELL IN {(system or '?').upper()}", 26, ACCENT)
+    text(p, r.right() - 28, r.top() + 28, sales_note(at) + " · best price / SCU, refined", 20,
+         MUTED, "r", bold=False)
+    n, gap, head = 6, 14, 118                 # tiles a row; the rows' names on the left
+    tw = (r.width() - 48 - head - gap * (n - 1)) / n
+    th, top = 80, r.top() + 54
+
+    def tile(row, i):
+        return QRectF(r.left() + 24 + head + i * (tw + gap), top + row * (th + 12), tw, th)
+    for row, lab in enumerate(("IN HOLD", "BEST")):
+        text(p, r.left() + 28, tile(row, 0).center().y() - (10 if row == 0 else 0), lab, 20,
+             MUTED, "l")
+
+    # row 1: the hold, worth most first
+    by_name = {x.name: x for x in sales}
+    mine = sorted(HOLD.items, key=lambda kv: -(by_name[kv[0]].price * kv[1]
+                                               if kv[0] in by_name else 0))
+    mid = tile(0, 0).center().y()
+    if HOLD.at:
+        age = time.time() - HOLD.at
+        text(p, r.left() + 28, mid + 16, "now" if age < 60 else f"{age / 60:.0f} min ago"
+             if age < 5400 else f"{age / 3600:.0f} h ago", 16, DIM, "l", bold=False)
+    if not mine:
+        text(p, tile(0, 0).left(), mid, "empty" if HOLD.at else
+             "not read yet: it comes off the HUD while the mining head is on", 22, DIM, "l",
+             bold=False)
+    for i, (name, scu) in enumerate(mine[:n]):
+        sale = by_name.get(name)
+        amount = f"{scu:.1f} SCU"
+        if sale:
+            sell_tile(p, tile(0, i), sale.code, price(sale.price), short_place(sale.where),
+                      amount, DIM if sale.age_s > OLD_PRICE_S else ON)
+        else:
+            sell_tile(p, tile(0, i), name[:4].upper(), "—", "no buyer known"
+                      if sales else "no prices yet", amount, DIM)
+
+    # row 2: what pays best here
     if not sales:
-        nothing(p, r.adjusted(0, 40, 0, 0), "Asking UEX for prices…" if system
-                else "Location unknown")
-        return
-    n = 6
-    gap = 14
-    tw = (r.width() - 48 - gap * (n - 1)) / n
+        text(p, tile(1, 0).left(), tile(1, 0).center().y(), "asking UEX for prices…" if system
+             else "location unknown", 22, DIM, "l", bold=False)
     for i, sale in enumerate(sales[:n]):
-        x = r.left() + 24 + i * (tw + gap)
-        tile = QRectF(x, r.top() + 64, tw, r.height() - 80)
-        p.setPen(QPen(QColor("#1c2733"), 2))
-        p.setBrush(QColor("#0b1016"))
-        p.drawRoundedRect(tile, 12, 12)
-        led_text(p, x + 18, tile.top() + 30, sale.code, 32, ACCENT)
-        old = sale.age_s > OLD_PRICE_S
-        led_text(p, x + tw - 18, tile.top() + 30, price(sale.price), 32,
-                 DIM if old else ON, "r")
-        scroll_text(p, x + 18, tile.top() + 74, short_place(sale.where), 22, tw - 36, TEXT)
-        if sale.next_price:
-            nxt = f"{price(sale.next_price)} {short_place(sale.next_where)}"
-            scroll_text(p, x + 18, tile.top() + 104, nxt, 18, tw - 36, MUTED)
+        sell_tile(p, tile(1, i), sale.code, price(sale.price), short_place(sale.where), "",
+                  DIM if sale.age_s > OLD_PRICE_S else ON)
 
 
 def draw_hold(p, r, hold):
@@ -241,22 +311,76 @@ def draw_hold(p, r, hold):
         text(p, r.right() - 30, r.top() + 240, "not read yet", 22, DIM, "r", bold=False)
 
 
+INSTABILITY_MARKS = (0, 50, 100, 250, 500, 1000)
+
+
+def instability_frac(v):
+    """0..1 on the instability dial, on a square-root scale: rocks seen on
+    LIVE 5.0 read 2 to 333, published ores 40 to 600, none under 0."""
+    return math.sqrt(min(1.0, max(0.0, v) / INSTABILITY_MAX))
+
+
+def module_note(mod):
+    """(text, colour) for what the laser and its modules do to a reading (-35%: less, good)."""
+    if not mod:
+        return None
+    return f"{'+' if mod > 0 else '\u2212'}{abs(mod) * 100:.0f}%", ALERT if mod > 0 else ON
+
+
+def resistance_frac(v):
+    """0..1 on the resistance dial, which runs -100 to 100 %."""
+    return min(1.0, max(0.0, (v + 1) / 2))
+
+
+def laser_zones(sc):
+    """What the fitted laser can do with the rock in view: (resistance dial
+    sectors, laser power dial sectors, a line of text), empty without a laser
+    or rock read. Green: cracks it with power to spare, amber: barely, red: not.
+    On the laser dial: the throttle under which the rock doesn't charge (amber)."""
+    watts = mininglaser.power(sc.get("mining_head"), sc.get("mining_modules"))
+    mass, res = sc.get("rock_mass"), sc.get("rock_resistance")
+    if not watts:
+        return (), (), None
+    line = f"{sc['mining_head'].upper()} · {watts:,.0f} power"
+    if not mass:
+        return (), (), line
+    easy, most = (resistance_frac(mininglaser.resistance_limit(mass, watts, k))
+                  for k in (mininglaser.EASY, 1.0))
+    backs = ((0.0, easy, ON), (easy, most, WARN), (most, 1.0, ALERT))
+    if res is None:
+        return backs, (), line
+    need = mininglaser.needed(mass, res)
+    line += f" · rock needs {need:,.0f}" if need < 1e6 else " · can't crack it"
+    share = need / watts
+    if share > 1:
+        return backs, ((0.0, 1.0, ALERT),), line + " · TOO HARD"
+    return backs, ((0.0, share, WARN), (share, 1.0, ON)), line
+
+
 def draw_rock(p, r, s, sc):
     """Round cockpit instruments: laser power, then the rock in your sights
     (resistance, instability, mineral quality)."""
     panel(p, r)
     laser = sc.get("mining_laser")
     res, inst, q = sc.get("rock_resistance"), sc.get("rock_instability"), sc.get("rock_quality")
+    res_backs, laser_backs, line = laser_zones(sc)
+    backs = {"RESISTANCE": res_backs, "LASER POWER": laser_backs}
+    note = {"RESISTANCE": module_note(sc.get("rock_resistance_mod")),
+            "INSTABILITY": module_note(sc.get("rock_instability_mod"))}
+    if sc.get("rock_quality_of"):          # the rock's best material, and its share
+        note["QUALITY"] = sc["rock_quality_of"], TEXT
     pct_labels = ((0, "0"), (0.25, "25"), (0.5, "50"), (0.75, "75"), (1, "100"))
     dials = (
         ("LASER POWER", laser, f"{laser * 100:.0f}" if laser is not None else None, "%",
          pct_labels, ()),
-        ("RESISTANCE", res, f"{res * 100:.0f}" if res is not None else None, "%", pct_labels,
-         ((0.6, 0.8, WARN), (0.8, 1.0, ALERT))),
-        ("INSTABILITY", None if inst is None else inst / INSTABILITY_MAX,
-         None if inst is None else f"{inst:,.1f}", "",
-         tuple((k / 4, f"{INSTABILITY_MAX * k // 4}") for k in range(5)),
-         ((0.5, 0.75, WARN), (0.75, 1.0, ALERT))),
+        ("RESISTANCE", None if res is None else resistance_frac(res),
+         f"{res * 100:.0f}".replace("-", "\u2212") if res is not None else None, "%",
+         ((0, "\u2212100"), (0.25, "\u221250"), (0.5, "0"), (0.75, "50"), (1, "100")), ()),
+        ("INSTABILITY", None if inst is None else instability_frac(inst),
+         None if inst is None else f"{inst:,.1f}".replace("-", "\u2212"), "",
+         tuple((instability_frac(v), f"{v}") for v in INSTABILITY_MARKS),
+         ((instability_frac(50), instability_frac(100), WARN),
+          (instability_frac(100), 1.0, ALERT))),
         ("QUALITY", None if q is None else q / QUALITY_MAX,
          None if q is None else f"{q:,.0f}", "of 1000",
          tuple((k / 4, f"{QUALITY_MAX * k // 4}") for k in range(5)),
@@ -268,13 +392,16 @@ def draw_rock(p, r, s, sc):
     cy = r.top() + 30 + (r.height() - 30) / 2
     for i, (title_, frac, val, unit, labels, zones) in enumerate(dials):
         cx = r.left() + cw * (i + 0.5)
-        draw_instrument(p, cx, cy, rad, frac, labels, title_, val, unit, zones, minor=2)
+        # nothing read: the needle rests at 0 (the reading stays a dash)
+        draw_instrument(p, cx, cy, rad, frac or 0.0, labels, title_, val, unit, zones, minor=2,
+                        note=note.get(title_) if val is not None else None,
+                        backs=backs.get(title_, ()))
     if s.operator_mode != "MINING":
         msg = "mining head off: the laser and scan readings show while it's on"
     elif not any(v is not None for v in (laser, res, inst, q)):
-        msg = "read off the HUD (OCR): not set up for this screen yet"
+        msg = "nothing read off the HUD (OCR): aim at a rock"
     else:
-        msg = None
+        msg = line
     if msg:
         text(p, r.center().x(), r.top() + 24, msg, 20, DIM, bold=False)
 
@@ -309,8 +436,8 @@ def draw_mining_ship(p, r, s, sc):
         cx = r.left() + 20 + cw * (i + 0.5)
         col = ALERT if v is not None and v < zones[0][1] else \
             WARN if v is not None and v < zones[1][1] else ACCENT
-        gauge(p, cx, cy, rad, v, col, lab, "—" if v is None else f"{v * 100:.0f}%",
-              value_color=col if col is not ACCENT else None)
+        gauge(p, cx, cy, rad, v or 0.0, col, lab, "—" if v is None else f"{v * 100:.0f}%",
+              value_color=DIM if v is None else col if col is not ACCENT else None)
 
 
 def sale_row(p, x, y, w, sale):

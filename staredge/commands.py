@@ -17,7 +17,10 @@ The Edge's pages have touch buttons beside them (edge.draw_rail) and the
 display a switch in the control window, so those have no hotkey until you
 give them one.
 
-Defaults sit on Ctrl+Alt, which Star Citizen's default binds leave alone.
+Defaults are Ctrl with keys no Star Citizen bind uses in any combination
+(; ' \\ . 8 - =). Not Ctrl+Alt with the numbers: the game can read those as Alt+1 to 3,
+its mining consumables and target pins. Hold the right Ctrl: the left one is
+strafe down. The cargo ships are picked by touch, so those have none.
 Edit them in the control window's Hotkeys tab (it warns when a combo steps
 on a game bind), or in hotkeys.json.
 """
@@ -25,7 +28,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import edgectl, scanhud, serverhud
+from . import edgectl, hudstate, players, scanhud, serverhud
 
 log = logging.getLogger(__name__)
 
@@ -61,7 +64,7 @@ def _overlay_off():
     return False
 
 
-@command("hud.server", "Server health panel on / off", "Overlay (HUD)", "ctrl+alt+1")
+@command("hud.server", "Server health panel on / off", "Overlay (HUD)", "ctrl+semicolon")
 def hud_server(app):
     """The server panel over the game: server FPS, ping, packet loss, your FPS."""
     if _overlay_off():
@@ -70,7 +73,7 @@ def hud_server(app):
     edgectl.flash("SERVER PANEL " + ("ON" if on else "OFF"), "", "on" if on else "off")
 
 
-@command("hud.route", "Contract route panel on / off", "Overlay (HUD)", "ctrl+alt+2")
+@command("hud.route", "Contract route panel on / off", "Overlay (HUD)", "ctrl+apostrophe")
 def hud_route(app):
     """The contract route over the game."""
     if _overlay_off():
@@ -79,7 +82,7 @@ def hud_route(app):
     edgectl.flash("ROUTE PANEL " + ("ON" if on else "OFF"), "", "on" if on else "off")
 
 
-@command("hud.scan", "Scan signature panel on / off", "Overlay (HUD)", "ctrl+alt+5")
+@command("hud.scan", "Scan signature panel on / off", "Overlay (HUD)", "ctrl+backslash")
 def hud_scan(app):
     """What the signature you aim at in scan mode is; needs OCR."""
     if _overlay_off():
@@ -91,13 +94,44 @@ def hud_scan(app):
     edgectl.flash("SCAN PANEL " + ("ON" if on else "OFF"), "", "on" if on else "off")
 
 
-@command("hud.swap", "Swap the panels' sides", "Overlay (HUD)", "ctrl+alt+3")
+@command("hud.swap", "Swap the panels' sides", "Overlay (HUD)", "ctrl+8")
 def hud_swap(app):
     """The route and server panels trade sides."""
     if _overlay_off():
         return
     serverhud.swap()
     edgectl.flash("PANELS SWAPPED", f"route {serverhud.side()}, server {serverhud.side(server=True)}")
+
+
+@command("hud.players", "Read the player counts", "Overlay (HUD)", "ctrl+minus")
+def hud_players(app):
+    """Players on your shard and server. Types r_displayinfo 3 into the game's
+    console, reads it and turns it off again (about 2 s); needs OCR."""
+    def done(got):
+        app.bridge.call.emit(lambda: edgectl.flash(f"{got['shard']} PLAYERS ON THE SHARD", f"{got['server']} on your server", "on")
+                 if got else edgectl.flash("NO PLAYER COUNT", players.error or "", "warn"))
+    if players.busy:
+        return
+    if players.request(app, done) and not app.args.demo:
+        edgectl.flash("READING THE PLAYER COUNTS", "the console opens for a moment")
+
+
+@command("hud.store", "Store which panels are on", "Overlay (HUD)")
+def hud_store(app):
+    """Keep the panels as they are now, to recall later."""
+    edgectl.flash("PANELS STORED", hudstate.names(hudstate.store()), "on")
+
+
+@command("hud.recall", "Recall the stored panels", "Overlay (HUD)", "ctrl+equal")
+def hud_recall(app):
+    """Put the panels back as you stored them."""
+    if _overlay_off():
+        return
+    d = hudstate.recall()
+    if d is None:
+        edgectl.flash("NO PANELS STORED", "store them on StarEdge's Status tab", "warn")
+    else:
+        edgectl.flash("PANELS RECALLED", hudstate.names(d), "on")
 
 
 def _title(t):
@@ -125,13 +159,13 @@ def _focus_step(app, d):
         edgectl.flash(f"OBJECTIVES {j + 1}/{len(cs)}", _title(cs[j][1]))
 
 
-@command("hud.objectives_next", "Objectives: next contract", "Overlay (HUD)", "ctrl+alt+4")
+@command("hud.objectives_next", "Objectives: next contract", "Overlay (HUD)", "ctrl+period")
 def hud_obj_next(app):
     """The route panel shows one contract's objectives: all, 1, 2, ..., all."""
     _focus_step(app, 1)
 
 
-@command("hud.objectives_prev", "Objectives: previous contract", "Overlay (HUD)", "ctrl+alt+shift+4")
+@command("hud.objectives_prev", "Objectives: previous contract", "Overlay (HUD)")
 def hud_obj_prev(app):
     _focus_step(app, -1)
 
@@ -171,6 +205,12 @@ def edge_p4(app):
     _page(app, 3)
 
 
+@command("edge.hud", "Edge: HUD switches", "Xeneon Edge")
+def edge_hud(app):
+    """The overlay's switches, the server's numbers and the scan."""
+    edgectl.show(app.state.snapshot(), "hud")
+
+
 # ---- cargo fleet (the XL's arrows and HAUL WITH beside MARKET) -------------
 def _ship_name(ship):
     m = edgectl.market
@@ -186,7 +226,7 @@ def _fleet_step(app, d):
     if ex is None:
         edgectl.flash("FLEET NEEDS GAME.LOG EXTRAS", "turn them on in StarEdge's options", "warn")
         return
-    ship = edgectl.step_ship(ex.prefs, d)
+    ship = edgectl.haul_step(ex.prefs, d, lambda x: app.catalog.scu(x) if app.catalog else None)
     if ship is None:
         edgectl.flash("NO CARGO FLEET", "pick your ships in StarEdge's options", "warn")
         return
@@ -196,20 +236,20 @@ def _fleet_step(app, d):
     log.info("edge: hauling with %s (hotkey)", ship)
 
 
-@command("fleet.bigger", "Cargo fleet: previous ship (bigger hold)", "Cargo fleet", "ctrl+alt+comma")
+@command("fleet.bigger", "Cargo fleet: previous ship (bigger hold)", "Cargo fleet")
 def fleet_bigger(app):
     """The market plans for the next bigger ship of your cargo fleet (round
     and round), like the XL's left arrow."""
     _fleet_step(app, -1)
 
 
-@command("fleet.smaller", "Cargo fleet: next ship (smaller hold)", "Cargo fleet", "ctrl+alt+period")
+@command("fleet.smaller", "Cargo fleet: next ship (smaller hold)", "Cargo fleet")
 def fleet_smaller(app):
     """Like the XL's right arrow."""
     _fleet_step(app, 1)
 
 
-@command("fleet.flown", "Cargo fleet: back to the ship last flown", "Cargo fleet", "ctrl+alt+slash")
+@command("fleet.flown", "Cargo fleet: back to the ship last flown", "Cargo fleet")
 def fleet_flown(app):
     """Like pressing HAUL WITH between the arrows."""
     ex = app.extras
