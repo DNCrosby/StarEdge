@@ -220,7 +220,9 @@ class ControlWindow(QMainWindow):
         restart.triggered.connect(self.app.restart)
         quit_ = QAction("Quit", menu)
         quit_.triggered.connect(self.app.qapp.quit)
-        menu.addActions([show, restart, quit_])
+        edge = QAction("Edge display on / off", menu)
+        edge.triggered.connect(lambda: self._toggle_edge())
+        menu.addActions([show, edge, restart, quit_])
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(
             lambda r: self._show() if r == QSystemTrayIcon.Trigger else None)
@@ -248,7 +250,12 @@ class ControlWindow(QMainWindow):
         f = QFormLayout()
         f.addRow("Telemetry", self.st["telemetry"])
         f.addRow("Game", self.st["game"])
-        f.addRow("Xeneon Edge", self.st["edge"])
+        self.edge_btn = QPushButton("Turn off")
+        self.edge_btn.clicked.connect(lambda: self._toggle_edge())
+        erow = QHBoxLayout()
+        erow.addWidget(self.st["edge"], 1)
+        erow.addWidget(self.edge_btn)
+        f.addRow("Xeneon Edge", erow)
         f.addRow("Overlay", self.st["overlay"])
         f.addRow("Hotkeys", self.st["hotkeys"])
         g = QGroupBox("Now")
@@ -299,6 +306,7 @@ class ControlWindow(QMainWindow):
             (f"running ({game[1] or '?'})" if game else "not running")
             + f" · following {a.channel()} · {paths.game_root()}")
         self.st["edge"].setText(a.edge_note or "—")
+        self.edge_btn.setText("Turn off" if a.edge is not None else "Turn on")
         self.st["overlay"].setText(a.overlay_state())
         self.st["hotkeys"].setText(a.listener.status)
         self.launch_btn.setEnabled(game is None)
@@ -321,6 +329,10 @@ class ControlWindow(QMainWindow):
         self.checks.setText("<br>".join(
             f"<span style='color:{'#3fb950' if ok else '#d29922'}'>{'✔' if ok else '✖'}</span> {t}"
             for ok, t in rows))
+
+    def _toggle_edge(self):
+        self.app.set_edge(self.app.edge is None)
+        self._refresh()
 
     def _add_cfg(self):
         ch = self.app.channel()
@@ -581,6 +593,12 @@ class ControlWindow(QMainWindow):
         self.opt["bar_background"].addItem("Keep the desktop for other windows", "desktop")
         self.opt["bar_background"].setCurrentIndex(max(0, self.opt["bar_background"].findData(s["bar_background"])))
         edge.addRow("Rest of the monitor", self.opt["bar_background"])
+        self.opt["touch_buttons"] = QComboBox()
+        for v, text in (("left", "On the left"), ("right", "On the right"), ("off", "None (give the pages hotkeys)")):
+            self.opt["touch_buttons"].addItem(text, v)
+        self.opt["touch_buttons"].setCurrentIndex(
+            max(0, self.opt["touch_buttons"].findData(s["touch_buttons"])))
+        edge.addRow("Touch buttons for the pages", self.opt["touch_buttons"])
         self.bar_note = _label("", muted=True)
         edge.addRow("", self.bar_note)
         for key in ("display", "bar_rotation", "bar_dock", "bar_background"):
@@ -673,6 +691,7 @@ class ControlWindow(QMainWindow):
                 s[k] = w.currentData()
             elif isinstance(w, QLineEdit):
                 s[k] = w.text().strip()
+        s["edge_on"] = settings_mod.load()["edge_on"]        # switched at once, not here
         try:
             settings_mod.save(s)
         except OSError as e:

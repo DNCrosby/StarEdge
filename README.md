@@ -32,25 +32,32 @@ on `windows11`.
 
 ## What it shows
 
-- **Edge pages**, four per side, picked by hotkey (they were the four red
-  keys down the XL's left column):
+- **Edge pages**, four per side, picked with the touch buttons beside the
+  page (they were the four red keys down the XL's left column):
 
-  | Hotkey (default) | Seated in a ship | On foot |
+  | Touch button | Seated in a ship | On foot |
   |---|---|---|
-  | Ctrl+Alt+6 | **FLIGHT**: compass / quantum strip, speed, G, shields and hull, vertical speed, altimeters | **LOADOUT**: weapons, magazines, medpens, armour |
-  | Ctrl+Alt+7 | **MINING**: ship status, where minerals sell best | **PLACE**: where you are, what's here, your map |
-  | Ctrl+Alt+8 | **SALVAGE**: ship status, who buys RMC / CMAT / scrap | **VITALS**: health, O₂, food, water, heart, money |
-  | Ctrl+Alt+9 | **MARKET**: the UEX cargo market | **MARKET** |
+  | 1 (top) | **FLIGHT**: compass / quantum strip, speed, G, shields and hull, vertical speed, altimeters | **LOADOUT**: weapons, magazines, medpens, armour |
+  | 2 | **MINING**: ship status, where minerals sell best | **PLACE**: where you are, what's here, your map |
+  | 3 | **SALVAGE**: ship status, who buys RMC / CMAT / scrap | **VITALS**: health, O₂, food, water, heart, money |
+  | 4 | **MARKET**: the UEX cargo market | **MARKET** |
 
   Until you pick, the Edge picks: the ship's job seated (MINING in a
   Prospector, MOLE, Golem…, SALVAGE in a Vulture, Reclaimer, Fortune, else
   FLIGHT), the market on foot. Each side keeps its own pick.
+
+  The buttons are on the left or right, or not there (Options). A touch moves
+  the mouse pointer to that screen, which may take it off the game; if that's
+  a problem, give the pages hotkeys in the Hotkeys tab.
 - **Where:** the Xeneon Edge when it's connected, or a **bar on any
   monitor** you pick: the Edge's 32:9 shape across the monitor's whole
   width (or height), docked top / bottom / left / right / centre, turned 0,
   90, 180 or 270°, the rest of the monitor blacked out or left to the
   desktop (Options > Xeneon Edge; `staredge/bar.py`). With neither, the
   overlay and hotkeys still work.
+- **Edge display on / off** at any time (**Turn off** on the Status tab, or the
+  tray menu), remembered for next time. Off leaves only the overlay over the
+  game and the hotkeys.
 - **Overlay** over the game (borderless windowed): the contract route panel
   and the server health panel, and in scan, mining and salvage mode what the
   scan signature you aim at is (21,500 = 5 × Ice), what it sells for and the
@@ -74,10 +81,10 @@ on `windows11`.
 | Ctrl+Alt+4 | objectives: next contract (all, 1, 2, …, all) | HUD page: OBJECTIVES |
 | Ctrl+Alt+Shift+4 | objectives: previous contract | HUD page: PREV |
 | Ctrl+Alt+5 | scan signature panel on / off (needs OCR) | HUD page: SCAN |
-| Ctrl+Alt+6 … 9 | Edge page 1 … 4 | left column, red keys |
 | Ctrl+Alt+, | cargo fleet: previous ship (bigger hold) | fleet keys: ◀ |
 | Ctrl+Alt+. | cargo fleet: next ship (smaller hold) | fleet keys: ▶ |
 | Ctrl+Alt+/ | cargo fleet: back to the ship last flown | fleet keys: HAUL WITH |
+| none | Edge page 1 … 4 (touch buttons), Edge display on / off (control window) | left column, red keys |
 
 Change them in the control window's **Hotkeys** tab: pick a command, **Set…**
 and press the combo (or type it: `ctrl+alt+kp1`). **Test** runs a command

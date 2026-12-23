@@ -1,9 +1,11 @@
 """What hotkeys can change on the Xeneon Edge, shared in-process.
 
 Star Citizen doesn't take kindly to touches on another screen (the cursor
-shows up in game, and alt-tabbing out risks a crash), so the Edge is run
-from four hotkeys (commands.py), as it was from the four red keys down the
-Stream Deck XL's left column. Which four pages depends on where you are:
+shows up in game, and alt-tabbing out risks a crash), so the Edge's window
+never takes focus. Its pages are picked with four touch buttons beside them
+(edge.draw_rail), or hotkeys if you give them some (commands.py), as they
+were with the four red keys down the Stream Deck XL's left column. Which
+four depends on where you are:
 
     seated in a ship    on foot
     FLIGHT              LOADOUT   weapons, magazines, medpens, armour

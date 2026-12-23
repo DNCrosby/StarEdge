@@ -50,12 +50,14 @@ from . import fleet as fleetmod
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QFont, QGuiApplication, QImage, QLinearGradient,
                            QRadialGradient,
-                           QPainter, QPainterPath, QPen, QPolygonF)
+                           QPainter, QPainterPath, QPen, QPolygonF,
+                           QTransform)
 from PySide6.QtWidgets import QApplication, QWidget
 
 log = logging.getLogger(__name__)
 
 W, H = 2560, 720          # design size (the Edge's native mode)
+RAIL_W = 236              # the touch buttons' column beside the page (design px)
 FPS = 30                  # while flying; IDLE_FPS otherwise
 STRIP_H = 150             # the compass / quantum strip across the top
 HDG_PX = 38               # the heading's rolling counter
@@ -219,6 +221,7 @@ class View:
         self.mode = None               # the page picked with a hotkey (edgectl.mode)
         self.catalog = catalog         # fleet.Catalog: every ship's hold
         self.hits = []                 # [(QRectF in design px, action)] from the last paint
+        self.rail = "off"              # touch buttons beside the page: left, right, off
         self.screens = []              # backlit screens (device QPainterPaths), last paint
         self.market = None             # Market while on foot with UEX on
         self.ticker_x = 0.0            # ticker tape scroll, px
@@ -2660,8 +2663,46 @@ def paint(p, w, h, view):
     PANELS.clear()
     draw_page(p, w, h, view)
     fasteners(p, PANELS, FASTEN_D)
+    inner = rail_transform(view.rail)
+    if inner is not None:                # back out of the page, beside it
+        p.setTransform(inner.inverted()[0], True)
+        view.hits = [(inner.mapRect(r), act) for r, act in view.hits]
+        draw_rail(p, view)
     draw_hit(p, view.hit_flash)
     draw_toast(p, edgectl.current_toast())
+
+
+def rail_transform(side):
+    """Where the page goes with the touch buttons beside it (a little smaller,
+    the same shape), or None without them."""
+    if side not in ("left", "right"):
+        return None
+    k = (W - RAIL_W) / W
+    return QTransform(k, 0, 0, k, RAIL_W if side == "left" else 0, (H - H * k) / 2)
+
+
+def draw_rail(p, view):
+    """The touch buttons: the four pages for where you are (in a ship: FLIGHT,
+    MINING, SALVAGE, MARKET; on foot: LOADOUT, PLACE, VITALS, MARKET), the
+    one showing lit. The same as the page hotkeys."""
+    s = view.s
+    if s is None:
+        return
+    m, gap = 24, 16
+    x = m if view.rail == "left" else W - RAIL_W
+    bw, bh = RAIL_W - m, (H - 2 * m - 3 * gap) / 4
+    now = view.mode or edgectl.mode(s)
+    for i, mode in enumerate(edgectl.modes(s)):
+        r = QRectF(x, m + i * (bh + gap), bw, bh)
+        lit = mode == now
+        panel(p, r, QColor("#16304d") if lit else PANEL, ACCENT if lit else EDGE)
+        name = edgectl.MODE_NAMES[mode]
+        text(p, r.center().x(), r.center().y() - 16, name, fit(p, name, 40, bw - 24, 20),
+             TEXT if lit else MUTED)
+        sub = edgectl.MODE_SUBS.get(mode, "")
+        text(p, r.center().x(), r.center().y() + 28, sub, fit(p, sub, 22, bw - 20, 14),
+             ACCENT if lit else MUTED, bold=False)
+        view.hits.append((r, lambda i=i: edgectl.choose(view.s, i)))
 
 
 def draw_page(p, w, h, view):
@@ -2674,6 +2715,9 @@ def draw_page(p, w, h, view):
     k = min(w / W, h / H)
     p.translate((w - W * k) / 2, (h - H * k) / 2)
     p.scale(k, k)
+    inner = rail_transform(view.rail)
+    if inner is not None:
+        p.setTransform(inner, True)
     if view.market is not None:          # MARKET picked by hotkey (or on foot by default)
         draw_market(p, view)
         return False
@@ -2856,7 +2900,7 @@ class EdgeWindow(QWidget):
     an ordinary window of the Edge's shape."""
 
     def __init__(self, state, placement=None, uex=None, catalog=None, items=None,
-                 windowed=False, screen=None):
+                 windowed=False, screen=None, rail="off"):
         self.pl = placement
         windowed = windowed or placement is None
         flags = (Qt.Window if windowed else
@@ -2866,6 +2910,7 @@ class EdgeWindow(QWidget):
         super().__init__(None, flags)
         self.state = state
         self.view = View(uex, catalog, items)
+        self.view.rail = rail
         edgectl.active = True
         self.setWindowTitle("StarEdge: Xeneon Edge")
         self.setAttribute(Qt.WA_OpaquePaintEvent)
@@ -2906,7 +2951,6 @@ class EdgeWindow(QWidget):
     def _bar(self):
         """(transform from the bar's own coordinates, length, thickness)."""
         if self.pl is None:
-            from PySide6.QtGui import QTransform
             return QTransform(), self.width(), self.height()
         return self.pl.transform(), int(round(self.pl.length)), int(round(self.pl.thickness))
 
