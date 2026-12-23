@@ -117,6 +117,22 @@
    ]
   ]
  },
+ "signature": {
+  "_checked": "LIVE 5.0, Gatac Hyun, 5120x1440, scan mode: the signature of what you aim at (7,170 / 21,500) in a tag above the crosshair, at 0.51, 0.31 of the 16:9 part",
+  "when": "scan",
+  "area": "16:9",
+  "box": [
+   0.4,
+   0.18,
+   0.6,
+   0.46
+  ],
+  "extract": "signature",
+  "min_score": 0.8,
+  "every": 0.6,
+  "ttl": 2.0,
+  "max_width": 1280
+ },
  "mining": {
   "_checked": "NOT CHECKED YET: box and label words are a first guess at the 4.x / 5.0 mining HUD (laser power, the scan readout of the rock in your sights, the ore hold). Read a screenshot with tools/ocr_probe.py --image and fix box / words here or in ~/.config/sc-deck/ocr_regions.json.",
   "when": "mining",
