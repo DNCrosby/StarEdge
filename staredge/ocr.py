@@ -19,7 +19,8 @@ import time
 from collections import deque
 from pathlib import Path
 
-from .paths import CONFIG_DIR
+from . import mininglaser
+from .paths import CONFIG_DIR, STATE_DIR
 from .screen import GameWindow, is_blank
 
 log = logging.getLogger(__name__)
@@ -77,6 +78,17 @@ WHEN = {
 }
 
 
+_shared = None
+
+
+def shared():
+    """One Engine for all of StarEdge (its models take a while and memory to load)."""
+    global _shared
+    if _shared is None:
+        _shared = Engine()
+    return _shared
+
+
 # ---- OCR engine --------------------------------------------------------------
 class Engine:
     """RapidOCR, loaded on first use (a second or so)."""
@@ -84,6 +96,7 @@ class Engine:
     def __init__(self, threads=THREADS):
         self.threads = threads
         self._ocr = None
+        self._lock = threading.Lock()        # shared(): several threads read with one
 
     def available(self):
         try:
@@ -106,7 +119,8 @@ class Engine:
         """[(text, score, (x0, y0, x1, y1) as fractions of img)]."""
         import numpy as np
         W, H = img.size
-        res = self._engine()(np.asarray(img), use_det=detect, use_cls=False)
+        with self._lock:
+            res = self._engine()(np.asarray(img), use_det=detect, use_cls=False)
         txts = res.txts or ()
         scores = res.scores or ()
         boxes = res.boxes if res.boxes is not None and detect else [None] * len(txts)
@@ -254,9 +268,15 @@ def _num(s):
         return None
 
 
+_MOD = re.compile(r"([-+\u2212])\s*(\d{1,3})\s*%")
+
+
 def field_value(text, kind):
     """The value in `text` for a field kind: 'percent' (23% -> 0.23),
-    'amount' (12/32 -> (12.0, 32.0)) or 'number' (12,345 -> 12345.0)."""
+    'amount' (12/32 -> (12.0, 32.0)), 'number' (12,345 -> 12345.0) or
+    'decimal' (a number the HUD always writes with two decimals, may be
+    negative: -12.50). The longest number wins: marks beside a value read as
+    stray digits."""
     if kind == "percent":
         m = _PERCENT.search(text)
         return int(m[1]) / 100 if m and int(m[1]) <= 100 else None
@@ -266,29 +286,142 @@ def field_value(text, kind):
             return None
         a, b = _num(m[1]), _num(m[2])
         return (a, b) if a is not None and b else None
-    m = _NUMBER.search(text)
-    return _num(m[0]) if m else None
+    text = text.replace("\u2212", "-")
+    if kind == "decimal":
+        text = re.sub(r",(\d\d)(?!\d)", r".\1", text)
+    found = _NUMBER.findall(text)
+    if kind == "decimal":
+        found = [n for n in found if "." in n]
+    return _num(max(found, key=len)) if found else None
 
 
-def fields(texts, spec):
-    """{key: value} for labelled values on the HUD. spec: key ->
-    {"words": [label phrases], "kind": percent / amount / number}. The value
-    is in the label's own text ('RESISTANCE 23%') or the one after it (OCR
-    often splits a label from its value)."""
+_SHARE = re.compile(r"(\d{1,3}(?:[.,]\d{1,2})?)\s*%")
+_MATERIAL = re.compile(r"([^\W\d][^\d%]*?)\s*(\d{1,4})$")
+
+
+def best_material(found, label):
+    """(quality, "Aslarite 6%") for the material of the highest quality in the
+    rows under the COMPOSITION label (its box): share, name, quality. Inert
+    materials don't count. None without a readable row."""
+    lx, ly, h = label[0], label[3], label[3] - label[1]
+    best = None
+    for text, _, (x0, y0, _x1, y1) in found:
+        m = _SHARE.match(text.strip())
+        if not m or y0 < ly or x0 < lx - 2 * h:     # (LASER INTENSITY's % is left of them)
+            continue
+        cy = (y0 + y1) / 2
+        right = sorted((b[0], t) for t, _, b in found
+                       if b[0] > x0 and abs((b[1] + b[3]) / 2 - cy) < 0.5 * (y1 - y0))
+        row = " ".join([text.strip()[m.end():]] + [t for _, t in right]).strip()
+        mat = _MATERIAL.match(row)
+        if not mat or not 0 < int(mat[2]) <= 1000 or "materia" in mat[1].lower():
+            continue
+        share = float(m[1].replace(",", "."))
+        name = mat[1].split("(")[0].strip().capitalize()
+        got = (int(mat[2]), share, name)
+        best = max(best or got, got)
+    if best is None:
+        return None
+    q, share, name = best
+    return float(q), f"{name} {share:.0f}%" if 0.5 <= share <= 100 else name
+
+
+_SIGNED = re.compile(r"([-+\u2212]?)\s*(\d{1,3})\s*%")
+VALUE_COLUMN = 2.15      # a value's right edge is past this many label widths from
+                         # the label's left, a module's percentage before it
+
+
+def signed_percent(row, lx0, lx1):
+    """(value, modifier) of a RESISTANCE row [(text, (x0, x1))], whose value can
+    be negative: the last percentage is the value, a signed one before it what
+    the laser does to it. One alone is told apart by where it is."""
+    got = [(-1 if m[1] in ("-", "\u2212") else 1, m[1], int(m[2]) / 100, x1)
+           for text, (_x0, x1) in sorted(row, key=lambda r: r[1][0])
+           for m in _SIGNED.finditer(text)]
+    mod = None
+    if len(got) > 1 and got[-2][1]:
+        mod = got[-2][0] * got[-2][2]
+    elif len(got) == 1 and got[0][1] and got[0][3] - lx0 < VALUE_COLUMN * (lx1 - lx0):
+        return None, got[0][0] * got[0][2]
+    return (got[-1][0] * got[-1][2] if got else None), mod
+
+
+_CARGO_ROW = re.compile(r"(\d{1,4}[.,]\d{1,2})\s*SCU\s*([^\W\d][^\d]*)", re.I)
+
+
+def cargo_items(found):
+    """[("ASLARITE (RAW)", 12.21), ...]: the rows of the ore hold's list."""
+    out = []
+    for text, _, (x0, y0, _x1, y1) in sorted(found, key=lambda f: f[2][1]):
+        if not re.match(r"\s*\d{1,4}[.,]\d{1,2}\s*(SCU|$)", text, re.I):
+            continue
+        cy = (y0 + y1) / 2
+        right = sorted((b[0], t) for t, _, b in found
+                       if b[0] > x0 and abs((b[1] + b[3]) / 2 - cy) < 0.5 * (y1 - y0))
+        m = _CARGO_ROW.match(" ".join([text] + [t for _, t in right]).strip())
+        if m:
+            out.append((m[2].strip().upper(), float(m[1].replace(",", "."))))
+    return out
+
+
+def fields(found, spec, none=()):
+    """{key: value} for labelled values on the HUD, from OCR `found` [(text,
+    score, box)]. spec: key -> {"words": [labels], "kind": see field_value}.
+    The value is on the label's row, right of it, or with "at": "above" the
+    nearest one over it. "mod": key for a signed percentage between the two
+    (what modules do to the value; it's already in it). A label is the text's
+    only words: 'Instability (-10%)' is a module's bonus, not a reading.
+    Kind "best": best_material under the label, "mod" is which one it is.
+    With one of the phrases `none` ('NO DATA') read, the fields without
+    "keep" are None: nothing is scanned."""
+    texts = [t for t, _, _ in found]
     out = {}
-    for i, t in enumerate(texts):
-        words = _words(t)
-        for key, f in spec.items():
-            if key in out or not any(phrase_in(words, w) for w in f.get("words", ())):
+    if any(phrase_in(_words(t), w) for t in texts for w in none):
+        out = {k: None for key, f in spec.items() if not f.get("keep")
+               for k in (key, f.get("mod")) if k}
+    for key, f in spec.items():
+        if key in out:
+            continue
+        kind = f.get("kind", "number")
+        for text, _, (x0, y0, x1, y1) in found:
+            words = _words(re.sub(r"[-+\u2212]?\d[\d.,%/]*", " ", text))
+            if "(" in text or not any(len(words) - ("scu" in words) == len(_words(w))
+                                      and phrase_in(words, w) for w in f.get("words", ())):
                 continue
-            label_only = re.sub(r"[\d.,%/]+", "", t)
-            for cand in (t, texts[i + 1] if i + 1 < len(texts) else ""):
-                if cand is t and cand == label_only:
-                    continue
-                v = field_value(cand, f.get("kind", "number"))
-                if v is not None:
-                    out[key] = v
+            cx, cy, h = (x0 + x1) / 2, (y0 + y1) / 2, y1 - y0
+            if kind == "cargo":
+                out[key] = cargo_items(found)
+                break
+            if kind == "best":
+                got = best_material(found, (x0, y0, x1, y1))
+                if got:
+                    out[key], out[f["mod"]] = got
                     break
+                continue
+            if f.get("at") == "above":
+                over = [(cy - (b[1] + b[3]) / 2, t) for t, _, b in found
+                        if 0 < cy - (b[1] + b[3]) / 2 < 6 * h and abs((b[0] + b[2]) / 2 - cx) < x1 - x0
+                        and field_value(t, kind) is not None]
+                row = min(over)[1] if over else ""
+            else:
+                right = sorted((b[0], t) for t, _, b in found
+                               if b[0] > x0 and abs((b[1] + b[3]) / 2 - cy) < 0.6 * h)
+                row = " ".join([text] + [t for _, t in right])
+            mod = None
+            if f.get("mod"):
+                m = _MOD.search(row)
+                if m:
+                    mod = int(m[2]) / 100 * (1 if m[1] == "+" else -1)
+                    row = row[:m.start()] + " " + row[m.end():]
+            v = field_value(row, kind)
+            if kind == "signed_percent":
+                v, mod = signed_percent([(text, (x0, x1))] + [
+                    (t, (b[0], b[2])) for t, _, b in found if (b[0], t) in right], x0, x1)
+            if v is not None:
+                out[key] = v
+                if f.get("mod"):
+                    out[f["mod"]] = mod
+                break
     return out
 
 
@@ -305,6 +438,20 @@ def signature(found):
         if m:
             hits.append((abs((x0 + x1) / 2 - 0.5), int(re.sub(r"[,.]", "", m[1]))))
     return min(hits)[1] if hits else None
+
+
+# "srv" sometimes reads as "5rv": the count is the number after "rv"
+_POP = re.compile(r"shard\D{0,3}(\d+)\D{0,4}?[s5]?rv\D{0,3}(\d+)", re.I)
+
+
+def players(texts):
+    """{"shard", "server"}: the player counts in the game's r_displayinfo 3
+    ('pop. [shard 51, srv 6]'), or None."""
+    for t in texts:
+        m = _POP.search(t)
+        if m:
+            return {"shard": int(m[1]), "server": int(m[2])}
+    return None
 
 
 # ---- distances and markers ------------------------------------------------------
@@ -470,6 +617,9 @@ class ScreenExtras:
             return {k: v for k, (v, until) in self._v.items() if until > now}
 
 
+SCAN_SHOTS, SCAN_KEEP = STATE_DIR / "scan_shots", 30
+
+
 class ScreenReader(threading.Thread):
     """Reads the configured regions while their `when` holds."""
 
@@ -478,7 +628,7 @@ class ScreenReader(threading.Thread):
         self.state, self.extras = state, extras
         self.regions = regions if regions is not None else load_regions()
         self.win = window or GameWindow()
-        self.engine = engine or Engine()
+        self.engine = engine or shared()
         self._next = {}          # region -> monotonic time of next read
         self._last = {}          # region -> last value (for logging changes)
         self._read_at = {}       # region -> monotonic time of the last read
@@ -528,6 +678,7 @@ class ScreenReader(threading.Thread):
                             "OCR can't read it (see README: OCR)")
             return None
         img = prepare(img, cfg.get("max_width", 1280))
+        self._img = img
         found = self.engine.read(img, detect=cfg.get("detect", True))
         found = [f for f in found if f[1] >= cfg.get("min_score", 0.5)]
         texts = [t for t, _, _ in found]
@@ -537,9 +688,16 @@ class ScreenReader(threading.Thread):
             return gauge(found, cfg.get("label", "")), texts, {}
         if cfg.get("extract") == "signature":
             return signature(found), texts, {}
+        if cfg.get("extract") == "laser":
+            return mininglaser.laser_name(texts), texts, {}
+        if cfg.get("extract") == "module_bonus":
+            down = [t for t, _, b in sorted(found, key=lambda f: f[2][1] + f[2][3])]
+            return (mininglaser.module_bonus(down) if any("MODULE" in t.upper() for t in texts)
+                    else None), texts, {}
         if cfg.get("extract") == "fields":
-            got = fields(texts, cfg.get("fields", {}))
-            return (len(got) or None), texts, got
+            got = fields(found, cfg.get("fields", {}), cfg.get("none", ()))
+            # 'NO DATA' counts as a read (0 values): it clears the last rock
+            return (sum(v is not None for v in got.values()) if got else None), texts, got
         value = match(texts, cfg.get("match", {}), cfg.get("ignore", ()))
         extra = (percents(texts, cfg.get("percent", {}), cfg.get("match"))
                  if value is not None else {})
@@ -594,6 +752,8 @@ class ScreenReader(threading.Thread):
                         self._forget(name)
                         continue
                     value, texts, extra = got
+                    if cfg.get("extract") == "signature":
+                        self._keep_scan(value, texts)
                     prev, self._read_at[name] = self._read_at.get(name), t0
                     if prev:
                         self._gap = t0 - prev
@@ -619,6 +779,28 @@ class ScreenReader(threading.Thread):
                 pause = 5.0
             self._stop.wait(max(0.05, pause))
 
+    def _keep_scan(self, value, texts):
+        """In scan mode, a picture of what the signature was read from when it
+        isn't a rock we know (or nothing was read): the last SCAN_SHOTS, in the
+        state folder, to see why. They stay on this PC."""
+        from . import scanhud
+        now = time.monotonic()
+        wait = 15 if value is None else 4
+        if now - getattr(self, "_shot_at", -1e9) < wait or (
+                value is not None and scanhud.identify(scanhud.without_pin(value))):
+            return
+        self._shot_at = now
+        try:
+            SCAN_SHOTS.mkdir(parents=True, exist_ok=True)
+            name = time.strftime("%Y%m%d-%H%M%S") + f"_{value or 'nothing'}.png"
+            self._img.save(SCAN_SHOTS / name)
+            for old in sorted(SCAN_SHOTS.glob("*.png"))[:-SCAN_KEEP]:
+                old.unlink(missing_ok=True)
+            log.info("scan: not a known rock: %s (read: %s), picture kept as %s", value,
+                     " | ".join(texts)[:120] or "nothing", name)
+        except OSError as e:
+            log.debug("scan: can't keep the picture: %s", e)
+
     def _forget(self, name):
         if self._last.get(name) is not None:
             log.info("ocr %s: cleared", name)
@@ -626,7 +808,8 @@ class ScreenReader(threading.Thread):
         self._read_at.pop(name, None)
         self.extras.put(name, None, 0)
         for key in (list(self.regions.get(name, {}).get("percent", {}))
-                    + list(self.regions.get(name, {}).get("fields", {}))):
+                    + [k for key, f in self.regions.get(name, {}).get("fields", {}).items()
+                       for k in (key, f.get("mod")) if k]):
             self.extras.put(key, None, 0)
         if self.regions.get(name, {}).get("extract") == "target":
             for key in ("qt_target_label", "qt_eta", "qt_progress"):

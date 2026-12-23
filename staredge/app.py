@@ -95,8 +95,11 @@ def parse_args(argv):
     ap.add_argument("--no-edge", action="store_const", const="off", dest="display",
                     help="no Edge display (same as --display off)")
     ap.add_argument("--rotation", choices=("auto", "0", "90", "180", "270"), help="bar rotation")
-    ap.add_argument("--dock", choices=("top", "bottom", "center", "left", "right"),
+    ap.add_argument("--dock", choices=("top", "bottom", "center", "left", "right", "top-left",
+                                           "top-right", "bottom-left", "bottom-right"),
                     help="bar position on its monitor")
+    ap.add_argument("--size", choices=("auto", "100", "75", "50", "33", "25"),
+                    help="how much of the monitor's width the bar takes, %%")
     ap.add_argument("--background", choices=("black", "desktop"),
                     help="the rest of the bar's monitor: black, or the desktop")
     ap.add_argument("--no-uex", action="store_true", help="no UEX cargo market")
@@ -127,6 +130,8 @@ def effective(args):
         s["bar_rotation"] = args.rotation
     if args.dock:
         s["bar_dock"] = args.dock
+    if args.size:
+        s["bar_size"] = args.size
     if args.background:
         s["bar_background"] = args.background
     if args.no_uex:
@@ -204,13 +209,30 @@ class App:
             except ImportError as e:
                 log.warning("ocr: not installed (%s); see OCR in the README", e)
         jumps = None
+        if self.args.demo:
+            from .demo import DemoScreen, demo_extras
+            self.extras = demo_extras(fresh=True)
+            screen = self.screen = DemoScreen()
         if not self.args.demo:
             from .qtlog import Recorder
             jumps = Recorder()
         self.state = GameState(self.extras, screen, jumps)
-        if screen is not None:
+        if screen is not None and not self.args.demo:
             from .ocr import ScreenReader
             ScreenReader(self.state, screen).start()
+            if self.extras is not None:        # payouts and pickups off the contract page
+                from .contractshot import ContractShot
+                self.extras.hooks.append(ContractShot().feed)
+        from . import commands, edgectl, hudstate
+        edgectl.extras = self.extras
+        hudstate.begin(s["hud_start"], self.args.demo)
+
+        def run_command(cid):
+            """From a touch: the page shows the result, so only warnings toast."""
+            commands.BY_ID[cid].run(self)
+            if edgectl.toast is not None and edgectl.toast[2] != "warn":
+                edgectl.toast = None
+        edgectl.run_command = run_command
 
         def on_status(st):
             self.state.set_status(st)
@@ -238,6 +260,23 @@ class App:
             self.uex = UexTrade()
         return self.uex
 
+    def _page_data(self):
+        """What the pages show besides telemetry; returns the prices."""
+        s = self.settings
+        uex = self._uex()
+        if uex is not None and self.catalog is None:
+            from .fleet import Catalog
+            self.catalog = Catalog(fetch=s["download"])
+        if self.items is None:
+            from .items import Items
+            self.items = Items(enabled=s["download"])
+        return uex
+
+    def make_view(self):
+        """The Edge's pages for the control window (edgetab.py)."""
+        from .edge import View
+        return View(self._page_data(), self.catalog, self.items)
+
     # -- the Edge --
     def _start_edge(self):
         """The Edge's pages: on the Edge, as a bar on another monitor, in a
@@ -253,13 +292,7 @@ class App:
         if placement is None and not windowed:
             return
         from . import edge as edgemod
-        uex = self._uex()
-        if uex is not None and self.catalog is None:
-            from .fleet import Catalog
-            self.catalog = Catalog(fetch=s["download"])
-        if self.items is None:
-            from .items import Items
-            self.items = Items(enabled=s["download"])
+        uex = self._page_data()
         self.edge = edgemod.EdgeWindow(self.state, placement, uex, self.catalog, self.items,
                                        windowed=bool(windowed), rail=s["touch_buttons"],
                                        screen=self.qapp.primaryScreen())
@@ -292,13 +325,15 @@ class App:
     def _start_overlay(self):
         from . import serverhud
         s = self.settings
-        if not s["overlay"] or self.args.demo:
+        if not s["overlay"]:
             return
         serverhud.enabled = True
         serverhud.corner = s["overlay_corner"]
         serverhud.write()
         cmd = self_command("overlay", "--channel", s["channel"], "--corner", s["overlay_corner"],
                            "--follow-app")
+        if self.args.demo:
+            cmd.append("--demo")
         if s["game_root"]:
             cmd += ["--game-root", s["game_root"]]
         if not s["download"]:
@@ -323,8 +358,6 @@ class App:
     def overlay_state(self):
         if not self.settings["overlay"]:
             return "off"
-        if self.args.demo:
-            return "off in demo"
         if self.overlay_proc is None:
             return "didn't start"
         code = self.overlay_proc.poll()
@@ -341,17 +374,20 @@ class App:
             self.listener.status = "off in the options"
 
     def tick(self):
-        from . import serverhud
+        from . import hudstate, serverhud
         snap = self.state.snapshot()
         serverhud.sample(snap)          # writes the overlay's file while it runs
+        hudstate.track()
         if self.settings["hotkeys"]:
             self.dispatcher.reload_if_changed()
 
-    def shutdown(self):
+    def shutdown(self, restart=False):
         if getattr(self, "_down", False):
             return
         self._down = True
         log.info("StarEdge stopping")
+        from . import hudstate
+        hudstate.end(restart)
         self.timer.stop()
         if self.edge is not None:        # first: it's what you see
             self._close_edge()
@@ -368,10 +404,24 @@ class App:
             except subprocess.TimeoutExpired:
                 self.overlay_proc.kill()
 
-    def restart(self):
-        """Start again with the saved settings (same flags)."""
+    def quit(self):
+        """Stop, then leave Qt's loop. In this order: qapp.quit() closes the
+        windows first, and the Edge drawing its next frame after that crashes
+        in Qt's Wayland code."""
         self.shutdown()
-        subprocess.Popen(self_command(*sys.argv[1:]), cwd=str(PACKAGE_DIR.parent))
+        self.qapp.quit()
+
+    def restart(self, demo=None):
+        """Start again with the saved settings (same flags); demo: into the
+        demo (True) or out of it (False)."""
+        self.shutdown(restart=True)
+        argv = sys.argv[1:]
+        if demo is not None:
+            argv = [a for a in argv if a != "--demo"] + ["--demo"] * demo
+        env = dict(os.environ)
+        if getattr(self.args, "qpa_set", False):             # ours, for the display it had (app_qpa)
+            env.pop("QT_QPA_PLATFORM", None)
+        subprocess.Popen(self_command(*argv), cwd=str(PACKAGE_DIR.parent), env=env)
         self.qapp.quit()
 
 
@@ -392,6 +442,11 @@ def main(argv=None):
     if argv and argv[0] == "self-test":
         from . import selftest
         return selftest.main(argv[1:])
+    if argv[:2] == ["set", "ocr"]:             # the Windows installer: OCR was ticked
+        values = settings_mod.load()
+        values["ocr"] = argv[2:] != ["off"]
+        settings_mod.save(values)
+        return 0
     args = parse_args(argv)
     s = effective(args)
     setup_logging(s["verbose"], Path(args.log_file) if args.log_file else None)
@@ -400,8 +455,10 @@ def main(argv=None):
         if copied:
             log.info("brought over sc-deck's settings: %s", ", ".join(copied))
 
-    if hasattr(plat, "app_qpa") and plat.app_qpa(s):
-        os.environ.setdefault("QT_QPA_PLATFORM", plat.app_qpa(s))
+    args.qpa_set = False
+    if hasattr(plat, "app_qpa") and plat.app_qpa(s) and "QT_QPA_PLATFORM" not in os.environ:
+        os.environ["QT_QPA_PLATFORM"] = plat.app_qpa(s)
+        args.qpa_set = True
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
     qapp = QApplication(["StarEdge"])
@@ -411,6 +468,8 @@ def main(argv=None):
     qapp.setWindowIcon(QIcon(str(PACKAGE_DIR / "icon.png")))
     load_fonts()
 
+    if hasattr(plat, "claim_touch"):
+        plat.claim_touch()
     app = App(args, qapp)
     from .control import ControlWindow
     win = ControlWindow(app)
@@ -418,9 +477,11 @@ def main(argv=None):
         win.show()
 
     import signal
-    signal.signal(signal.SIGINT, lambda *_: qapp.quit())
-    signal.signal(signal.SIGTERM, lambda *_: qapp.quit())
     from PySide6.QtCore import QTimer
+    # Not straight from the handler: it can interrupt the Edge halfway through
+    # a frame, and the window would be gone when it goes on.
+    signal.signal(signal.SIGINT, lambda *_: QTimer.singleShot(0, app.quit))
+    signal.signal(signal.SIGTERM, lambda *_: QTimer.singleShot(0, app.quit))
     pulse = QTimer()                 # let Python see signals while Qt runs
     pulse.timeout.connect(lambda: None)
     pulse.start(250)

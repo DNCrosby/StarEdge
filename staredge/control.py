@@ -15,6 +15,7 @@ tray menu: the Edge, the overlay and the hotkeys go too (App.shutdown).
 Minimise it to keep StarEdge running, or start it in the tray.
 """
 import logging
+import time
 
 from PySide6.QtCore import Qt, QTime, QTimer
 from PySide6.QtGui import QAction, QBrush, QColor, QIcon
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDialog, QDia
                                QTabWidget, QTimeEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
                                QWidget)
 
+from . import winplace
 from . import gamesetup, hotkeys, keynames, night, paths, settings as settings_mod
 from . import platform as plat
 from .commands import BY_ID, COMMANDS, defaults
@@ -192,10 +194,15 @@ class ControlWindow(QMainWindow):
         super().__init__()
         self.app = app
         self._closing = False
+        self._edge_was = app.settings["edge_on"]
         self.setWindowTitle("StarEdge")
         self.resize(980, 720)
+        winplace.restore(self, "control", app.qapp)
         tabs = QTabWidget()
         tabs.addTab(self._status_tab(), "Status")
+        from .edgetab import EdgeTab
+        self.edge_tab = EdgeTab(self.app)
+        tabs.addTab(self.edge_tab, "Edge")
         tabs.addTab(self._hotkeys_tab(), "Hotkeys")
         tabs.addTab(self._options_tab(), "Options")
         tabs.addTab(self._log_tab(), "Log")
@@ -203,12 +210,13 @@ class ControlWindow(QMainWindow):
         self._tray()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._refresh)
+        self.timer.timeout.connect(lambda: winplace.track(self, "control"))
         self.timer.start(1000)
         self._refresh()
 
     # -- tray --
     def _tray(self):
-        self.tray = None
+        self.tray = self.tray_edge = None
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         self.tray = QSystemTrayIcon(self.windowIcon() or QIcon(), self)
@@ -217,11 +225,14 @@ class ControlWindow(QMainWindow):
         show = QAction("Show StarEdge", menu)
         show.triggered.connect(self._show)
         restart = QAction("Restart", menu)
-        restart.triggered.connect(self.app.restart)
+        restart.triggered.connect(lambda: self.app.restart())
         quit_ = QAction("Quit", menu)
-        quit_.triggered.connect(self.app.qapp.quit)
-        edge = QAction("Edge display on / off", menu)
-        edge.triggered.connect(lambda: self._toggle_edge())
+        quit_.triggered.connect(self.app.quit)
+        edge = QAction("Edge display enabled", menu)
+        edge.setCheckable(True)
+        edge.setChecked(self.app.settings["edge_on"])
+        edge.triggered.connect(self._enable_edge)
+        self.tray_edge = edge
         menu.addActions([show, edge, restart, quit_])
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(
@@ -240,7 +251,9 @@ class ControlWindow(QMainWindow):
         ev.accept()
         if not self._closing:
             self._closing = True
-            QTimer.singleShot(0, self.app.qapp.quit)
+            self.timer.stop()
+            winplace.track(self, "control", closing=True)
+            QTimer.singleShot(0, self.app.quit)
 
     # -- status --
     def _status_tab(self):
@@ -250,17 +263,20 @@ class ControlWindow(QMainWindow):
         f = QFormLayout()
         f.addRow("Telemetry", self.st["telemetry"])
         f.addRow("Game", self.st["game"])
-        self.edge_btn = QPushButton("Turn off")
-        self.edge_btn.clicked.connect(lambda: self._toggle_edge())
+        self.edge_box = QCheckBox("Enabled")
+        self.edge_box.setToolTip("Off: only the HUD over the game and the hotkeys")
+        self.edge_box.clicked.connect(self._enable_edge)       # by hand only, not setChecked
         erow = QHBoxLayout()
         erow.addWidget(self.st["edge"], 1)
-        erow.addWidget(self.edge_btn)
+        erow.addWidget(self.edge_box)
         f.addRow("Xeneon Edge", erow)
         f.addRow("Overlay", self.st["overlay"])
         f.addRow("Hotkeys", self.st["hotkeys"])
         g = QGroupBox("Now")
         g.setLayout(f)
         lay.addWidget(g)
+
+        lay.addWidget(self._hud_box())
 
         self.setup_box = QVBoxLayout()
         sg = QGroupBox("Setup")
@@ -288,7 +304,9 @@ class ControlWindow(QMainWindow):
         row = QHBoxLayout()
         for text, fn in (("Open log file", lambda: plat.open_path(paths.LOG_FILE)),
                          ("Open config folder", lambda: plat.open_path(paths.CONFIG_DIR)),
-                         ("Restart", self.app.restart), ("Quit", self.app.qapp.quit)):
+                         ("Stop the demo" if self.app.args.demo else "Start the demo",
+                          lambda: self.app.restart(demo=not self.app.args.demo)),
+                         ("Restart", lambda: self.app.restart()), ("Quit", self.app.quit)):
             b = QPushButton(text)
             b.clicked.connect(fn)
             row.addWidget(b)
@@ -297,16 +315,98 @@ class ControlWindow(QMainWindow):
         lay.addStretch(1)
         return w
 
+    def _hud_box(self):
+        """The panels over the game: on / off, stored and recalled, and what
+        StarEdge starts with (hudstate.py). All of it works at once."""
+        from . import hudstate
+        lay = QVBoxLayout()
+        row = QHBoxLayout()
+        self.hud_boxes = {}
+        for key, text, cid in (("server", "Server", "hud.server"), ("route", "Contract route", "hud.route"),
+                               ("scan", "Scan signature (OCR)", "hud.scan"), ("swap", "Sides swapped", "hud.swap")):
+            cb = self.hud_boxes[key] = QCheckBox(text)
+            cb.clicked.connect(lambda _=False, cid=cid: self._hud(cid))
+            row.addWidget(cb)
+        row.addStretch(1)
+        lay.addLayout(row)
+        row = QHBoxLayout()
+        store, self.hud_recall = QPushButton("Store these panels"), QPushButton("Recall")
+        store.clicked.connect(lambda: self._hud("hud.store"))
+        self.hud_recall.clicked.connect(lambda: self._hud("hud.recall"))
+        self.hud_stored = _label("", muted=True)
+        row.addWidget(store)
+        row.addWidget(self.hud_recall)
+        row.addWidget(self.hud_stored, 1)
+        lay.addLayout(row)
+        row = QHBoxLayout()
+        self.hud_start = QComboBox()
+        for key, text in hudstate.STARTS:
+            self.hud_start.addItem(text, key)
+        self.hud_start.setCurrentIndex(max(0, self.hud_start.findData(self.app.settings["hud_start"])))
+        self.hud_start.activated.connect(self._hud_start_saved)
+        row.addWidget(_label("When StarEdge starts:"))
+        row.addWidget(self.hud_start)
+        row.addStretch(1)
+        lay.addLayout(row)
+        row = QHBoxLayout()
+        self.players_btn = QPushButton("Refresh the player counts")
+        self.players_btn.setToolTip("Types r_displayinfo 3 into the game's console, reads it and turns it off "
+                                    "again: about 2 seconds. Click the game right after pressing this.")
+        self.players_btn.clicked.connect(lambda: self._hud("hud.players"))
+        self.players_text = _label("", muted=True)
+        row.addWidget(self.players_btn)
+        row.addWidget(self.players_text, 1)
+        lay.addLayout(row)
+        g = QGroupBox("Panels over the game")
+        g.setLayout(lay)
+        return g
+
+    def _hud(self, cid):
+        BY_ID[cid].run(self.app)
+        self._refresh_hud()
+
+    def _hud_start_saved(self):
+        for s in (self.app.settings, self.app.settings_saved):
+            s["hud_start"] = self.hud_start.currentData()
+        saved = settings_mod.load()
+        saved["hud_start"] = self.hud_start.currentData()
+        try:
+            settings_mod.save(saved)
+        except OSError as e:
+            QMessageBox.warning(self, "Panels", f"Couldn't save: {e}")
+
+    def _refresh_hud(self):
+        from . import hudstate, players, scanhud, serverhud
+        now = hudstate.current()
+        for key, cb in self.hud_boxes.items():
+            cb.setChecked(bool(now[key]))
+            cb.setEnabled(serverhud.enabled and (key != "scan" or scanhud.enabled))
+        st = hudstate.stored()
+        self.hud_recall.setEnabled(st is not None and serverhud.enabled)
+        self.hud_stored.setText("nothing stored yet" if st is None else f"stored: {hudstate.names(st)}")
+        self.players_btn.setEnabled(not players.busy and players.can_read())
+        pl = serverhud.players
+        self.players_text.setText(
+            players.note() if pl is None or players.busy or players.error else
+            f"{pl['shard']} on the shard, {pl['server']} on your server "
+            f"({QTime.currentTime().addSecs(int(pl['at'] - time.time())).toString('HH:mm')})")
+
     def _refresh(self):
+        self._refresh_hud()
         a = self.app
         s = a.state.snapshot()
-        self.st["telemetry"].setText(f"{s.status}" + (" · receiving" if s.live else ""))
+        self.st["telemetry"].setText(("made up: this is the demo" if a.args.demo else f"{s.status}") + (" · receiving" if s.live else ""))
         game = paths.running_game_channel()
         self.st["game"].setText(
             (f"running ({game[1] or '?'})" if game else "not running")
             + f" · following {a.channel()} · {paths.game_root()}")
         self.st["edge"].setText(a.edge_note or "—")
-        self.edge_btn.setText("Turn off" if a.edge is not None else "Turn on")
+        self.edge_box.setChecked(a.settings["edge_on"])
+        if self.tray_edge is not None:
+            self.tray_edge.setChecked(a.settings["edge_on"])
+        if a.settings["edge_on"] != self._edge_was:      # switched elsewhere: the option follows
+            self._edge_was = a.settings["edge_on"]
+            self.opt["edge_on"].setChecked(self._edge_was)
         self.st["overlay"].setText(a.overlay_state())
         self.st["hotkeys"].setText(a.listener.status)
         self.launch_btn.setEnabled(game is None)
@@ -330,8 +430,8 @@ class ControlWindow(QMainWindow):
             f"<span style='color:{'#3fb950' if ok else '#d29922'}'>{'✔' if ok else '✖'}</span> {t}"
             for ok, t in rows))
 
-    def _toggle_edge(self):
-        self.app.set_edge(self.app.edge is None)
+    def _enable_edge(self, on):
+        self.app.set_edge(on)
         self._refresh()
 
     def _add_cfg(self):
@@ -370,8 +470,8 @@ class ControlWindow(QMainWindow):
                "Windows hands a hotkey to StarEdge before the game sees it; the modifier keys "
                "still reach the game while you hold them.")
         lay.addWidget(_label(how + " Holding Ctrl or Shift is also a game key (LCtrl: strafe "
-                             "down, LShift: boost), so a ship may twitch while you press a "
-                             "Ctrl+Alt hotkey.", muted=True))
+                             "down, LShift: boost), so a ship may twitch: press a hotkey "
+                             "with the right Ctrl, which the game leaves alone.", muted=True))
         self.binds_note = _label("", muted=True)
         lay.addWidget(self.binds_note)
         self.tree = QTreeWidget()
@@ -551,13 +651,17 @@ class ControlWindow(QMainWindow):
         game.addRow("Telemetry address", self.opt["address"])
         game.addRow(check("game_log", "Read Game.log (contracts, location, loadout, fleet)"))
         game.addRow(check("ocr", "Read the game screen with OCR (quantum drive state on LIVE; "
-                                 "needs the -ocr download, or requirements-ocr.txt)"))
+                                 "needs OCR: "
+                                 + ("tick it in the installer, or the -ocr download)" if plat.NAME == "windows"
+                                    else "the -ocr download, or requirements-ocr.txt)")))
         game.addRow(check("download", "Cargo sizes and payouts from the Star Citizen wiki"))
         g = QGroupBox("Star Citizen")
         g.setLayout(game)
         lay.addWidget(g)
 
         edge = QFormLayout()
+        edge.addRow(check("edge_on", "Edge display enabled (off: only the HUD over the game and the "
+                                     "hotkeys)"))
         self.opt["display"] = QComboBox()
         self.opt["display"].addItem("Automatic: the Xeneon Edge when connected, else none", "auto")
         for sc in self.app.qapp.screens():
@@ -574,7 +678,14 @@ class ControlWindow(QMainWindow):
             self.opt["display"].addItem(f"Bar on {s['display']} (not connected)", s["display"])
             i = self.opt["display"].count() - 1
         self.opt["display"].setCurrentIndex(i)
-        edge.addRow("Show the Edge's pages", self.opt["display"])
+        edge.addRow("Show it on", self.opt["display"])
+        self.opt["bar_size"] = QComboBox()
+        for v, text in (("auto", "Automatic (half of a very wide monitor, else all)"),
+                        ("100", "Its whole width"), ("75", "Three quarters"), ("50", "Half"),
+                        ("33", "A third"), ("25", "A quarter")):
+            self.opt["bar_size"].addItem(text, v)
+        self.opt["bar_size"].setCurrentIndex(max(0, self.opt["bar_size"].findData(s["bar_size"])))
+        edge.addRow("Size on a monitor", self.opt["bar_size"])
         self.opt["bar_rotation"] = QComboBox()
         for v, text in (("auto", "Automatic (portrait monitor: 90°)"), ("0", "0°"),
                         ("90", "90° (clockwise)"), ("180", "180°"), ("270", "270°")):
@@ -584,7 +695,10 @@ class ControlWindow(QMainWindow):
         self.opt["bar_dock"] = QComboBox()
         for v, text in (("bottom", "Bottom (level bar)"), ("top", "Top (level bar)"),
                         ("left", "Left (standing bar: 90° / 270°)"),
-                        ("right", "Right (standing bar: 90° / 270°)"), ("center", "Centre")):
+                        ("right", "Right (standing bar: 90° / 270°)"), ("center", "Centre"),
+                        ("top-left", "Top left corner"), ("top-right", "Top right corner"),
+                        ("bottom-left", "Bottom left corner"),
+                        ("bottom-right", "Bottom right corner")):
             self.opt["bar_dock"].addItem(text, v)
         self.opt["bar_dock"].setCurrentIndex(max(0, self.opt["bar_dock"].findData(s["bar_dock"])))
         edge.addRow("Dock to", self.opt["bar_dock"])
@@ -601,8 +715,9 @@ class ControlWindow(QMainWindow):
         edge.addRow("Touch buttons for the pages", self.opt["touch_buttons"])
         self.bar_note = _label("", muted=True)
         edge.addRow("", self.bar_note)
-        for key in ("display", "bar_rotation", "bar_dock", "bar_background"):
+        for key in ("display", "bar_size", "bar_rotation", "bar_dock", "bar_background"):
             self.opt[key].currentIndexChanged.connect(self._bar_ui)
+        self.opt["edge_on"].toggled.connect(self._bar_ui)
         self._bar_ui()
         edge.addRow(check("uex", "Cargo market from UEX (on foot, mining and salvage prices)"))
         fleet_btn = QPushButton()
@@ -656,16 +771,19 @@ class ControlWindow(QMainWindow):
         from . import bar
         d = self.opt["display"].currentData()
         is_bar = d not in ("auto", "window", "off")
-        for key in ("bar_dock", "bar_background"):
-            self.opt[key].setEnabled(is_bar)
-        self.opt["bar_rotation"].setEnabled(d not in ("window", "off"))
+        on = self.opt["edge_on"].isChecked()
+        self.opt["display"].setEnabled(on)
+        for key in ("bar_size", "bar_dock", "bar_background"):
+            self.opt[key].setEnabled(is_bar and on)
+        self.opt["bar_rotation"].setEnabled(d not in ("window", "off") and on)
         sc = bar.screen_named(self.app.qapp, d) if is_bar else None
         if sc is None:
             self.bar_note.setText("The Edge fills its screen; turn it if it's mounted standing."
                                   if d == "auto" else "")
             return
         p = bar.place(sc, bar.rotation_for(sc, self.opt["bar_rotation"].currentData()),
-                      self.opt["bar_dock"].currentData(), self.opt["bar_background"].currentData())
+                      self.opt["bar_dock"].currentData(), self.opt["bar_background"].currentData(),
+                      size=self.opt["bar_size"].currentData())
         k = sc.devicePixelRatio()
         self.bar_note.setText(
             f"A {round(p.length * k)}x{round(p.thickness * k)} bar (the Edge's 32:9), "
@@ -673,7 +791,7 @@ class ControlWindow(QMainWindow):
             + ("" if p.dock == self.opt["bar_dock"].currentData() else
                f"({self.opt['bar_dock'].currentText()} doesn't suit this rotation: centred.) ")
             + ("Other windows keep the rest of the monitor"
-               + (" and stay clear of the bar." if p.dock != "center" and plat.NAME == "windows"
+               + (" and stay clear of the bar." if p.reserves and plat.NAME == "windows"
                   else ".") if p.background == "desktop" else ""))
 
     def _pick_dir(self, edit):
@@ -691,7 +809,6 @@ class ControlWindow(QMainWindow):
                 s[k] = w.currentData()
             elif isinstance(w, QLineEdit):
                 s[k] = w.text().strip()
-        s["edge_on"] = settings_mod.load()["edge_on"]        # switched at once, not here
         try:
             settings_mod.save(s)
         except OSError as e:
@@ -700,6 +817,9 @@ class ControlWindow(QMainWindow):
         self.app.settings_saved = s
         if restart:
             self.app.restart()
+        elif s["edge_on"] != (self.app.edge is not None):    # this one applies at once
+            self.app.set_edge(s["edge_on"])
+            self._refresh()
 
     def _fleet_text(self, btn):
         from .plan import MissionPrefs

@@ -11,15 +11,19 @@ Settings (settings.py):
     bar_rotation    auto (0 on a landscape screen, 90 on a portrait one), 0,
                     90, 180, 270: degrees clockwise
     bar_dock        top, bottom or center for a level bar; left, right or
-                    center for a standing one (90 / 270)
+                    center for a standing one (90 / 270); either in a corner:
+                    top-left, top-right, bottom-left, bottom-right
+    bar_size        how much of the monitor's width (height, standing) it
+                    takes: 100, 75, 50, 33 or 25 (%); auto: all of it, or half
+                    where all of it would leave no room (a 32:9 monitor)
     bar_background  black    the rest of that monitor blacked out
                     desktop  only the bar; the rest stays for other windows
                              (on Windows the bar reserves its strip, like the
                              taskbar)
 
-The bar keeps the Edge's shape (2560 x 720, 32:9) and runs the monitor's
-whole width (or height, turned), so it's as sharp as the monitor allows. On
-the Edge itself it fills the screen.
+The bar keeps the Edge's shape (2560 x 720, 32:9). On the Edge itself it
+fills the screen. Only a bar along a whole side reserves its strip; a smaller
+one lies on top of what's there.
 """
 from dataclasses import dataclass
 
@@ -27,7 +31,9 @@ from PySide6.QtCore import QPointF, QRect, QRectF
 from PySide6.QtGui import QTransform
 
 W, H = 2560, 720
-DOCKS = ("bottom", "top", "center", "left", "right")
+DOCKS = ("bottom", "top", "center", "left", "right",
+         "top-left", "top-right", "bottom-left", "bottom-right")
+SIZES = ("auto", "100", "75", "50", "33", "25")
 ROTATIONS = ("auto", "0", "90", "180", "270")
 BACKGROUNDS = ("black", "desktop")
 
@@ -40,7 +46,13 @@ class Placement:
     rotation: int           # 0 / 90 / 180 / 270
     background: str         # black / desktop
     edge: bool              # the Xeneon Edge itself
-    dock: str               # where it actually went (for reserving space)
+    dock: str               # where it actually went
+    whole: bool = True      # it runs along that whole side
+
+    @property
+    def reserves(self):
+        """Whether it keeps other windows out of its strip."""
+        return self.whole and self.dock in ("top", "bottom", "left", "right")
 
     @property
     def length(self):
@@ -73,7 +85,7 @@ def rotation_for(screen, setting):
     return int(setting) % 360
 
 
-def place(screen, rotation, dock, background, edge=False):
+def place(screen, rotation, dock, background, edge=False, size="100"):
     """The Placement of a bar on `screen`."""
     g = screen.geometry()
     sw, sh = g.width(), g.height()
@@ -84,9 +96,18 @@ def place(screen, rotation, dock, background, edge=False):
     if thick > room_t:                  # a very wide screen: the bar fits its height
         thick = room_t
         length = thick * W / H
+    full = length
     if edge:
         dock = "center"
-    if vertical:
+    else:
+        if size == "auto":
+            size = "50" if thick > room_t * 0.6 else "100"
+        length, thick = length * int(size) / 100, thick * int(size) / 100
+    if "-" in dock:                     # a corner, level or standing
+        bw, bh = (thick, length) if vertical else (length, thick)
+        x = 0 if dock.endswith("left") else sw - bw
+        y = 0 if dock.startswith("top") else sh - bh
+    elif vertical:
         dock = dock if dock in ("left", "right", "center") else "center"
         bw, bh = thick, length
         x = {"left": 0, "right": sw - bw}.get(dock, (sw - bw) / 2)
@@ -102,7 +123,8 @@ def place(screen, rotation, dock, background, edge=False):
     else:
         win = QRect(g)
         bar = QRectF(x, y, bw, bh)
-    return Placement(screen, win, bar, rotation, background, edge, dock)
+    return Placement(screen, win, bar, rotation, background, edge, dock,
+                     length >= room_l - 1 and full == length)
 
 
 def find_edge(app):
@@ -141,7 +163,7 @@ def resolve(app, settings):
     if sc is None:
         return None, None, (f"monitor {d} isn't connected: the overlay and hotkeys only")
     p = place(sc, rotation_for(sc, rot_setting), settings.get("bar_dock", "bottom"),
-              settings.get("bar_background", "black"))
+              settings.get("bar_background", "black"), size=settings.get("bar_size", "auto"))
     return p, None, (f"bar on {sc.name()} ({sc.model() or '?'}): {int(p.length)}x"
                      f"{int(p.thickness)}, {p.dock}, turned {p.rotation}°, "
                      f"{'rest blacked out' if p.background == 'black' else 'desktop kept'}")

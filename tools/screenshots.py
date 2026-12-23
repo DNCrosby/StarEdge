@@ -32,10 +32,8 @@ from PySide6.QtGui import (QColor, QFont, QImage, QLinearGradient, QPainter,  # 
 from PySide6.QtWidgets import QApplication, QLabel, QTabWidget  # noqa: E402
 
 from staredge import app as appmod  # noqa: E402
-from staredge import edge, edge_pages, edgectl, overlay, scanhud  # noqa: E402
-from staredge.demo import DemoFeed  # noqa: E402
-from staredge.missions import Mission, Objective  # noqa: E402
-from staredge.plan import plan_route  # noqa: E402
+from staredge import edge, edge_pages, edgectl, overlay, scanhud, serverhud  # noqa: E402
+from staredge.demo import ROCK, DemoFeed, demo_extras, route_model  # noqa: E402
 from staredge.state import GameState  # noqa: E402
 from staredge.telemetry import Schema, ensure_schema  # noqa: E402
 
@@ -70,22 +68,6 @@ def gear():
     return SimpleNamespace(loadout=SimpleNamespace(snapshot=lambda: lo))
 
 
-def route_model():
-    def mission(mid, title, *texts):
-        return Mission(mid, title, {f"{mid}{i}": Objective(f"{mid}{i}", t)
-                                    for i, t in enumerate(texts)})
-    ms = [mission("a", "Small Cargo Haul: Quartz", "Collect Quartz from Everus Harbor",
-                  "Deliver 0/39 SCU of Quartz to HUR-L1 Green Glade Station"),
-          mission("b", "Local Delivery: Medical Supplies",
-                  "Collect Medical Supplies from Everus Harbor",
-                  "Deliver 0/6 SCU of Medical Supplies to Baijini Point")]
-    r = plan_route(ms, ["Stanton", "Hurston", "Everus Harbor"], 46, deadlines={"a": 48, "b": 95},
-                   terms={"a": (68_000, None, False), "b": (41_500, None, False)})
-    return {"world": {"location": "Everus Harbor", "armistice": True}, "route": r,
-            "contracts": [(m.id, m.title) for m in ms], "capacity": 46,
-            "ship": "DRAK_Cutlass_Black", "focus": None, "focus_detail": None, "focus_n": None}
-
-
 def server_model():
     rnd = random.Random(4)
     fps = [24 + 4 * math.sin(i / 19) + rnd.uniform(-1.5, 1.5) for i in range(180)]
@@ -94,7 +76,8 @@ def server_model():
                         server_max_ms=58, hitches=12, fps=84, frame_ms=11.9, main_ms=9.8,
                         render_ms=7.1, gpu_ms=10.6, vram_used_mb=9100, vram_budget_mb=15200,
                         in_bps=212_000, out_bps=38_000, shard="demo shard"),
-            "hist": {"server_fps": fps, "ping_ms": ping}, "hitches_1m": 0, "at": time.time()}
+            "hist": {"server_fps": fps, "ping_ms": ping}, "hitches_1m": 0, "at": time.time(),
+            "players": {"shard": 412, "server": 58, "at": time.time()}}
 
 
 def scan_model(uex):
@@ -124,11 +107,18 @@ def shot(schema, uex, catalog, at, page, ship="DRAK_Cutlass_Black", mode=None, s
                 .values_by_name["ACTOR_OPERATOR_MODE_" + mode].number
         state.apply(f)
         s = state.snapshot()
-        s.screen, s._extras = dict(screen or {}), gear() if page == "loadout" else None
+        s.screen, s._extras = dict(screen or {}), (
+            gear() if page == "loadout" else edgectl.extras if page == "market" else None)
+        serverhud._last_sample = 0.0
+        serverhud.sample(s)
         edgectl.mode(s)
-        edgectl.choose(s, edgectl.modes(s).index(page))
+        edgectl.show(s, page)
         edgectl.toast = None
         view.update(s, time.monotonic() + dt)
+        end = time.time() + 20              # this place's prices, asked for just now
+        while page == "market" and uex is not None and time.time() < end and uex.status()[2] is None:
+            time.sleep(0.3)
+        view._market_t = -1e9
     return edge.render(view)
 
 
@@ -240,9 +230,9 @@ def overview(game, page):
 
 
 def control_window(qapp, out):
-    """The Status and Hotkeys tabs, home folder paths shortened to ~."""
+    """The Status, Edge and Hotkeys tabs, home folder paths shortened to ~."""
     from staredge.control import ControlWindow
-    a = appmod.App(appmod.parse_args(["--demo", "--display", "window", "--no-uex",
+    a = appmod.App(appmod.parse_args(["--demo", "--display", "window", "--no-uex", "--no-overlay",
                                       "--no-download"]), qapp)
     w = ControlWindow(a)
     w.timer.stop()
@@ -257,10 +247,15 @@ def control_window(qapp, out):
     w.show()
     tabs = w.centralWidget()
     assert isinstance(tabs, QTabWidget)
-    for i, (name, height) in enumerate((("status", 470), ("hotkeys", 680))):
+    edgectl.show(a.state.snapshot(), "hud")
+    for i, (name, height) in enumerate((("status", 660), ("edge_tab", 400), ("hotkeys", 680))):
         tabs.setCurrentIndex(i)
         w.resize(980, height)
-        qapp.processEvents()
+        for _ in range(10):
+            qapp.processEvents()
+            a.edge.tick()
+            w.edge_tab.tick()
+            time.sleep(0.05)
         w.grab().save(str(out / f"{name}.png"))
     w._closing = True
     w.close()
@@ -282,17 +277,23 @@ def main():
         uex, catalog = UexTrade(), Catalog()
         uex.want(["Stanton", "Hurston", "Lorville"])
         end = time.time() + 45
-        while time.time() < end and not (uex.sales("mining")[1] and uex.system_runs() and catalog.ships):
+        while time.time() < end and not (uex.sales("mining")[1] and uex.system_runs() and uex.runs()
+                                              and catalog.ships):
             time.sleep(0.3)
         if not uex.sales("mining")[1]:
             print("no UEX prices:", uex.error)
-    rock = dict(mining_laser=0.62, rock_resistance=0.34, rock_instability=38.0, rock_quality=812,
-                rock_mass=14_820, mining_hold=(19.4, 32))
+    edgectl.extras = demo_extras(fresh=True)
+    serverhud.enabled = serverhud.shown = serverhud.route_shown = True
+    scanhud.enabled = scanhud.shown = True
+    serverhud.set_players({"shard": 412, "server": 58})
+    scanhud.current = scan_model(uex)
+    players = {"players": {"shard": 412, "server": 58}}
     pages = {"flight": dict(at=21, page="flight"),
-             "mining": dict(at=50, page="mining", ship="MISC_Prospector", mode="MINING", screen=rock),
+             "mining": dict(at=50, page="mining", ship="MISC_Prospector", mode="MINING", screen=ROCK),
              "salvage": dict(at=41, page="salvage", ship="DRAK_Vulture", mode="SALVAGE"),
              "market": dict(at=2, page="market"), "loadout": dict(at=2, page="loadout"),
-             "place": dict(at=2, page="place"), "vitals": dict(at=2, page="vitals")}
+             "place": dict(at=2, page="place"), "vitals": dict(at=2, page="vitals"),
+             "hud": dict(at=30, page="hud", screen=players)}
     imgs = {}
     for name, kw in pages.items():
         imgs[name] = shot(schema, uex, catalog, **kw)
