@@ -57,6 +57,8 @@ def _telemetry():
 def _https():
     import ssl
     n = len(ssl.create_default_context().get_ca_certs())
+    if hasattr(sys, "_MEIPASS") and not n:
+        raise RuntimeError("no CA certificates found: downloads would fail")
     return f"{ssl.OPENSSL_VERSION}, {n} CA certificates loaded"
 
 

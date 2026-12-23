@@ -359,6 +359,7 @@ def load_fonts():
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    paths.find_certificates()
     if argv and argv[0] == "overlay":
         from . import overlay
         return overlay.main(argv[1:])
