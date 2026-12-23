@@ -1,12 +1,25 @@
 # StarEdge
 
-Star Citizen's local telemetry on a **Corsair Xeneon Edge** (the 2560×720
-touch screen), as a standalone app: no Stream Deck needed. It's the Edge
-part of sc-deck (SC_StreamDeckTelemetry), and the Stream Deck XL keys that
-ran the Edge and the in-game overlay are now **global hotkeys** you can
+Star Citizen's local telemetry beside and over the game, as a standalone
+app: no Stream Deck needed. It has **two separate parts**, and you can use
+both or just one:
+
+| | 1. The HUD | 2. The Xeneon Edge |
+|---|---|---|
+| **What** | small see-through panels over the game | full pages of instruments and prices |
+| **Where** | on your game monitor | on its own screen: a **Corsair Xeneon Edge** (2560×720 touch screen), or a bar on any other monitor |
+| **Shows** | server health, contract route, scan signatures | flight, mining, salvage, cargo market, loadout, place, vitals |
+| **Controlled with** | keyboard hotkeys (Ctrl+Alt+1 … 5) | touch buttons beside the page |
+| **Turn it off** | each panel with its hotkey, all of them under Options | **Turn off** on the control window's Status tab |
+
+![The HUD over the game on the monitor, and the Edge's pages on their own screen under it](docs/overview.png)
+
+It's the Edge part of sc-deck (SC_StreamDeckTelemetry), with the Stream Deck
+XL's keys turned into touch buttons and into **global hotkeys** you can
 remap, with warnings when a combo steps on a Star Citizen bind.
 
-![Flight instruments](docs/edge_flight.png)
+*The pictures are drawn by the app itself from demo data
+(`tools/screenshots.py`); the space behind the HUD is a drawing, not the game.*
 
 ## Branches
 
@@ -30,44 +43,70 @@ Platform branches only add their backend, packaging and a `docs/` page:
 [docs/LINUX.md](docs/LINUX.md) on `linux`, [docs/WINDOWS.md](docs/WINDOWS.md)
 on `windows11`.
 
-## What it shows
+## 1. The HUD: panels over the game
 
-- **Edge pages**, four per side, picked with the touch buttons beside the
-  page (they were the four red keys down the XL's left column):
+![Server health on the left, the contract route and the scan panel on the right](docs/hud.png)
 
-  | Touch button | Seated in a ship | On foot |
-  |---|---|---|
-  | 1 (top) | **FLIGHT**: compass / quantum strip, speed, G, shields and hull, vertical speed, altimeters | **LOADOUT**: weapons, magazines, medpens, armour |
-  | 2 | **MINING**: ship status, where minerals sell best | **PLACE**: where you are, what's here, your map |
-  | 3 | **SALVAGE**: ship status, who buys RMC / CMAT / scrap | **VITALS**: health, O₂, food, water, heart, money |
-  | 4 | **MARKET**: the UEX cargo market | **MARKET** |
+| Panel | Hotkey | Shows |
+|---|---|---|
+| **Server health** | Ctrl+Alt+1 | server FPS, ping and packet loss with their last minutes, frame times, your PC's FPS and VRAM |
+| **Contract route** | Ctrl+Alt+2 | your open contracts as one route: where to load and drop what, time, payout, aUEC per hour. Ctrl+Alt+4 steps through each contract's objectives |
+| **Scan signature** | Ctrl+Alt+5 | in scan, mining and salvage mode, what the signature you aim at is (17,925 = 5 × Gold), what it sells for and the last few seen |
 
-  Until you pick, the Edge picks: the ship's job seated (MINING in a
+- Clicks go through the panels. They follow the game window and hide when it
+  isn't running. Play in borderless windowed mode, not exclusive fullscreen.
+- **Ctrl+Alt+3** swaps the panels' sides.
+- The scan panel needs OCR (optional). The signatures are community values in
+  `staredge/scanhud.py`: check them after a patch.
+- On Linux it's an X11 window, on Windows a topmost click-through window.
+
+The HUD doesn't need an Edge: with the Edge display off it's all you see.
+
+## 2. The Xeneon Edge: its own screen
+
+Four pages for when you're seated in a ship and four for on foot. Pick one
+with the **touch buttons** beside the page; they change over when you sit
+down or get up.
+
+| In a ship | |
+|---|---|
+| **FLIGHT**: compass / quantum strip, speed, G, shields and hull, vertical speed, altimeters | ![FLIGHT](docs/edge_flight.png) |
+| **MINING**: ore hold, laser and rock (with OCR), where minerals sell best | ![MINING](docs/edge_mining.png) |
+| **SALVAGE**: ship status, who buys RMC / CMAT / scrap | ![SALVAGE](docs/edge_salvage.png) |
+| **MARKET**: the UEX cargo market | *the same page as on foot* |
+
+| On foot | |
+|---|---|
+| **LOADOUT**: weapons, magazines, medpens, armour | ![LOADOUT](docs/edge_loadout.png) |
+| **PLACE**: where you are, what's here, your map | ![PLACE](docs/edge_place.png) |
+| **VITALS**: health, O₂, food, water, heart, money | ![VITALS](docs/edge_vitals.png) |
+| **MARKET**: the UEX cargo market | ![MARKET](docs/edge_market.png) |
+
+- **Until you pick, the Edge picks:** the ship's job seated (MINING in a
   Prospector, MOLE, Golem…, SALVAGE in a Vulture, Reclaimer, Fortune, else
   FLIGHT), the market on foot. Each side keeps its own pick.
-
-  The buttons are on the left or right, or not there (Options). A touch moves
+- **Touch buttons** go on the left or right, or away (Options). A touch moves
   the mouse pointer to that screen, which may take it off the game; if that's
   a problem, give the pages hotkeys in the Hotkeys tab.
+- **On / off** at any time with **Turn off** on the Status tab or in the tray
+  menu, remembered for next time. Off leaves only the HUD and the hotkeys.
 - **Where:** the Xeneon Edge when it's connected, or a **bar on any
   monitor** you pick: the Edge's 32:9 shape across the monitor's whole
   width (or height), docked top / bottom / left / right / centre, turned 0,
   90, 180 or 270°, the rest of the monitor blacked out or left to the
   desktop (Options > Xeneon Edge; `staredge/bar.py`). With neither, the
-  overlay and hotkeys still work.
-- **Edge display on / off** at any time (**Turn off** on the Status tab, or the
-  tray menu), remembered for next time. Off leaves only the overlay over the
-  game and the hotkeys.
-- **Overlay** over the game (borderless windowed): the contract route panel
-  and the server health panel, and in scan, mining and salvage mode what the
-  scan signature you aim at is (21,500 = 5 × Ice), what it sells for and the
-  last few seen (needs OCR; the signatures are community values in
-  `staredge/scanhud.py`, check them after a patch). On Linux an X11 window, on Windows a topmost
-  click-through window; both follow the game window.
+  HUD and hotkeys still work.
 - **Toasts:** every hotkey says what it did across the bottom of the Edge
   for a moment ("SERVER PANEL ON", "HAUL WITH CATERPILLAR · 3 of 7").
 - Night lighting, the quantum jump log, OCR (optional) and the UEX market
   work as in sc-deck.
+
+## The control window
+
+![Status tab](docs/status.png)
+
+What's connected, what still needs setting up, and the Edge display's
+**Turn off / Turn on** button. Closing it quits StarEdge.
 
 ## Hotkeys
 
@@ -173,6 +212,7 @@ staredge --hidden        start in the tray
 staredge --help          everything else (each option overrides settings.json once)
 python -m staredge.edge --preview out.png --at 32   # draw the Edge once from demo data
 staredge overlay --preview out.png                  # draw the overlay once
+python tools/screenshots.py                         # draw this README's pictures again
 ```
 
 How to install and start it is on your platform's page.
@@ -213,8 +253,8 @@ night lighting, maps, OCR regions) and caches, if there are any.
 ## Not checked yet
 
 - On a real Edge and in a real game: the app has only run against demo
-  telemetry and offscreen so far; the hotkey listener was fed synthetic key
-  events.
+  telemetry so far, with simulated touches and key presses.
 - The best-known default binds in `scbinds.py` (and whether Star Citizen
   acts on LAlt+N when Ctrl+Alt+N is pressed).
-- The Windows branch hasn't been run on Windows yet (see docs/WINDOWS.md).
+- Windows with the game: every release build is tested on Windows by GitHub
+  (drawing, hotkeys, screen capture, OCR), but not beside Star Citizen.
