@@ -202,7 +202,7 @@ class App:
                 from .ocr import ScreenExtras
                 screen = self.screen = ScreenExtras()
             except ImportError as e:
-                log.warning("ocr: not installed (%s); see requirements-ocr.txt", e)
+                log.warning("ocr: not installed (%s); see OCR in the README", e)
         jumps = None
         if not self.args.demo:
             from .qtlog import Recorder
@@ -362,6 +362,9 @@ def main(argv=None):
     if argv and argv[0] == "overlay":
         from . import overlay
         return overlay.main(argv[1:])
+    if argv and argv[0] == "self-test":
+        from . import selftest
+        return selftest.main(argv[1:])
     args = parse_args(argv)
     s = effective(args)
     setup_logging(s["verbose"], Path(args.log_file) if args.log_file else None)

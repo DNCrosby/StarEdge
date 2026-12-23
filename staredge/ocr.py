@@ -563,7 +563,8 @@ class ScreenReader(threading.Thread):
     def run(self):
         if not self.engine.available():
             self.extras.status = "missing"
-            log.warning("OCR off: rapidocr isn't installed (pip install -r requirements-ocr.txt)")
+            log.warning("OCR off: rapidocr isn't installed (use the -ocr download, or "
+                        "pip install -r requirements-ocr.txt)")
             return
         self.extras.status = "on"
         log.info("OCR on: %s", ", ".join(self.regions) or "no regions")

@@ -1,0 +1,10 @@
+# What the packaged builds (build.py) are made with. PySide6_Essentials is
+# PySide6 without WebEngine and the other big add-ons StarEdge doesn't use.
+PySide6_Essentials>=6.6
+grpcio>=1.60
+protobuf>=5
+pillow>=10
+fonttools>=4
+evdev>=1.6; sys_platform == "linux"
+python-xlib>=0.33; sys_platform == "linux"
+pyinstaller>=6.10
