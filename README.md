@@ -112,6 +112,27 @@ target", one of the best-known ones: check in game, and correct
 Hotkeys follow key **positions** (a US layout's names): on another layout
 `Ctrl+Alt+,` is the key where US keyboards have the comma.
 
+## Download
+
+[Releases](https://github.com/DNCrosby/StarEdge/releases) have StarEdge as a
+folder that needs nothing installed, Python included:
+
+| Download | For |
+|---|---|
+| `StarEdge-…-windows-x64.zip` | Windows 11 or 10 |
+| `StarEdge-…-linux-x64.tar.gz` | Linux (glibc 2.35 or later) |
+| the same with `-ocr` | with OCR, which the scan signature panel needs (bigger) |
+
+Unpack it anywhere and start `StarEdge.exe` (Windows) or `StarEdge` (Linux).
+`WINDOWS.md` / `LINUX.md` inside say what each system needs. To remove it,
+delete the folder. Settings are kept apart (see Files).
+
+**Making a release:** set `__version__` in `staredge/__init__.py`, merge `main`
+into both branches, push, then `git tag v0.1.0 && git push origin v0.1.0` with
+that version. `.github/workflows/release.yml` builds and tests the downloads on
+Windows and Linux and publishes them. To build one yourself see
+`tools/package/build.py`.
+
 ## Star Citizen setup
 
 The Status tab checks all of this and fixes what it can.

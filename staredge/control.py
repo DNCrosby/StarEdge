@@ -539,7 +539,7 @@ class ControlWindow(QMainWindow):
         game.addRow("Telemetry address", self.opt["address"])
         game.addRow(check("game_log", "Read Game.log (contracts, location, loadout, fleet)"))
         game.addRow(check("ocr", "Read the game screen with OCR (quantum drive state on LIVE; "
-                                 "needs requirements-ocr.txt)"))
+                                 "needs the -ocr download, or requirements-ocr.txt)"))
         game.addRow(check("download", "Cargo sizes and payouts from the Star Citizen wiki"))
         g = QGroupBox("Star Citizen")
         g.setLayout(game)
