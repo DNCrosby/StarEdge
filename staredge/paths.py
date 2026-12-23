@@ -6,6 +6,8 @@ is found among the backend's usual places, or set in the settings
 ("game_root"), which wins.
 """
 import json
+import os
+import sys
 import time
 from pathlib import Path
 
@@ -125,3 +127,23 @@ class AutoChannel:
             self._value = (game[1] if game and game[1] else None) or latest_channel()
             self._at = now
         return self._value
+
+
+def child_env(**add):
+    """The environment for another program we start (the game's launcher, the
+    file manager): without the library folders a packaged build puts in its
+    own, which would make that program load our libraries."""
+    env = dict(os.environ)
+    base = getattr(sys, "_MEIPASS", None)
+    if base:
+        for k in ("LD_LIBRARY_PATH", "LIBPATH"):
+            was = env.pop(k + "_ORIG", None)
+            env.pop(k, None)
+            if was:
+                env[k] = was
+        for k in [k for k, v in env.items() if k.startswith(("QT", "QML")) and base in v]:
+            del env[k]
+        env["PATH"] = os.pathsep.join(p for p in env.get("PATH", "").split(os.pathsep)
+                                      if not p.startswith(base))
+    env.update(add)
+    return env
