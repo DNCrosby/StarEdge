@@ -16,8 +16,10 @@ four depends on where you are:
 Each choice is kept for its side: pick MARKET on foot and VITALS seated
 and each comes back when you sit down or get up again. Until you pick,
 the Edge chooses: the ship's job seated (MINING in a Prospector, SALVAGE
-in a Vulture, else FLIGHT), the market on foot. Getting into a different
-ship forgets the seated choice.
+in a Vulture, else FLIGHT), the market on foot. HUD (the overlay's switches and
+your cargo ship) is there everywhere. Getting into a different
+ship forgets the seated choice. Without the game you flip between the two sets to
+look at: prices work, the instruments are blank.
 
 Also here: the ship to plan cargo runs for (MissionPrefs.intent), the
 market the Edge built last (`market`), and the toast: a line across the
@@ -26,37 +28,60 @@ bottom of the Edge saying what a hotkey just did (flash()).
 import threading
 import time
 
+EXTRA_MODES = ("hud",)        # the overlay's switches and the cargo ship: always there
 SEAT_MODES = ("flight", "mining", "salvage", "market")
 FOOT_MODES = ("loadout", "place", "vitals", "market")
+off_side = "seat"             # without the game: whose pages the buttons show (flip_side)
 MODE_NAMES = {"flight": "FLIGHT", "mining": "MINING", "salvage": "SALVAGE",
               "market": "MARKET", "loadout": "LOADOUT", "place": "PLACE",
-              "vitals": "VITALS"}
+              "vitals": "VITALS", "hud": "HUD"}
 MODE_ICONS = {"flight": "airplane", "mining": "pickaxe", "salvage": "magnet",
               "market": "chart_line", "loadout": "pistol", "place": "map_marker_radius",
-              "vitals": "heart_pulse"}
+              "vitals": "heart_pulse", "hud": "monitor_eye"}
 MODE_SUBS = {"flight": "speed · alt", "mining": "ore prices", "salvage": "RMC · CMAT",
              "market": "cargo runs", "loadout": "guns · ammo", "place": "where am I",
-             "vitals": "food · O₂ · aUEC"}
+             "vitals": "food · O₂ · aUEC", "hud": "panels · cargo"}
 
 _lock = threading.Lock()
 active = False          # an Edge window is open
 market = None           # edge.Market the Edge built last (None: not showing one)
 uex = None              # the Edge's uex.UexTrade (the deck's REFRESH key asks it again)
-chosen = {"seat": None, "foot": None}     # None: let the Edge choose
+extras = None           # gamelog.LogExtras (app.py)
+_route = {"at": -1e9, "model": None}
+run_command = lambda cid: None      # runs a hotkey's command by id (app.py)
+chosen = {"seat": None, "foot": None, "off": None}     # None: let the Edge choose
 _seat_ship = None       # the ship the seated choice was made in
 
 
 def side(s):
-    """'seat' when sitting in a vehicle, else 'foot'."""
-    return "seat" if s is not None and s.live and s.seated and s.in_vehicle else "foot"
+    """'seat' when sitting in a vehicle, else 'foot'; 'off' without the game
+    (not running, or in its menus)."""
+    if s is None or not s.live or s.menu_open:
+        return "off"
+    return "seat" if s.seated and s.in_vehicle else "foot"
 
 
 def modes(s):
-    return SEAT_MODES if side(s) == "seat" else FOOT_MODES
+    """The four pages the buttons and page hotkeys pick from."""
+    sd = side(s)
+    return FOOT_MODES if (off_side if sd == "off" else sd) == "foot" else SEAT_MODES
+
+
+def flip_side(s):
+    """Without the game: the other four pages (in a ship / on foot)."""
+    global off_side
+    off_side = "foot" if off_side == "seat" else "seat"
+    if mode(s) not in modes(s) + EXTRA_MODES:
+        show(s, modes(s)[0])
+
+
 
 
 def auto_mode(s):
-    if side(s) == "foot":
+    sd = side(s)
+    if sd == "off":
+        return None                 # the waiting screen, until you touch a page
+    if sd == "foot":
         return "market"
     from .situation import ship_role           # mining / salvage ships by class name
     role = ship_role(s)
@@ -64,7 +89,7 @@ def auto_mode(s):
 
 
 def mode(s):
-    """The page the Edge shows now."""
+    """The page the Edge shows now (None: the waiting screen)."""
     global _seat_ship
     sd = side(s)
     with _lock:
@@ -75,15 +100,47 @@ def mode(s):
 
 
 def choose(s, slot):
-    """Key `slot` (0..3), as the page hotkeys number them: show that page."""
+    """Button or key `slot`, as edgectl.modes orders them: show that page."""
+    return show(s, modes(s)[slot])
+
+
+def show(s, m):
+    """Show page m."""
     global _seat_ship
     sd = side(s)
-    m = modes(s)[slot]
     with _lock:
         chosen[sd] = m
         if sd == "seat":
             _seat_ship = s.ship_class
     return m
+
+
+def route_model():
+    """The cargo route and contracts, as the overlay's route panel has them
+    (overlay.build), worked out at most twice a second. None without Game.log."""
+    if extras is None:
+        return None
+    now = time.monotonic()
+    if now - _route["at"] > 0.5:
+        from . import serverhud
+        from .overlay import build
+        _route.update(at=now, model=build(extras, True, serverhud.focus))
+    return _route["model"]
+
+
+def haul_step(prefs, d, hold=lambda ship: None):
+    """The next (d=1, smaller) or previous ship of your cargo fleet, for the
+    market and the route; hold(ship): its SCU, kept for the route's plan."""
+    ship = step_ship(prefs, d)
+    learn_hold(prefs, ship, hold(ship) if ship else None)
+    _route["at"] = -1e9
+    return ship
+
+
+def learn_hold(prefs, ship, scu):
+    if ship and scu and prefs.cargo.get(ship) != scu:
+        prefs.cargo[ship] = scu
+        prefs.save()
 
 
 TOAST_S = 1.8           # a toast stays this long
@@ -126,22 +183,29 @@ def next_ship(prefs):
 
 
 FLEET_SHOWN = 6         # fleet buttons across the Edge's market header at once
-fleet_first = 0         # index of the first one showing
+fleet_scroll = 0.0      # how many ships are off to the left (part of one while dragged)
+_fleet_sel = None       # the selected ship the row was last moved for
 
 
 def fleet_window(n, sel):
-    """(first, last+1) of the fleet buttons showing: FLEET_SHOWN of the n,
-    moved just enough to keep the selected one (index sel, or None) in view."""
-    global fleet_first
+    """How many of the n fleet buttons are off to the left. When another ship
+    (index sel, or None) gets selected the row moves just enough to show it;
+    otherwise it stays where you dragged it."""
+    global fleet_scroll, _fleet_sel
     k = min(FLEET_SHOWN, n)
-    first = min(max(0, fleet_first), n - k)
-    if sel is not None:
-        if sel < first:
-            first = sel
-        elif sel >= first + k:
-            first = sel - k + 1
-    fleet_first = first
-    return first, first + k
+    if sel != _fleet_sel:
+        _fleet_sel = sel
+        if sel is not None:
+            fleet_scroll = min(max(fleet_scroll, sel - k + 1), sel)
+    fleet_scroll = min(max(0.0, fleet_scroll), float(n - k))
+    return fleet_scroll
+
+
+def scroll_fleet(d):
+    """The arrow at the row's end: half a row that way (fleet_window keeps it
+    inside)."""
+    global fleet_scroll
+    fleet_scroll = float(round(fleet_scroll) + d * (FLEET_SHOWN // 2))
 
 
 def fleet_order(prefs):
@@ -149,7 +213,7 @@ def fleet_order(prefs):
     m = market
     if m is not None and m.fleet:
         return [f.ship for f in m.fleet]
-    return list(prefs.fleet)
+    return sorted(prefs.fleet, key=lambda f: -(prefs.cargo.get(f) or 0))
 
 
 def step_ship(prefs, d):

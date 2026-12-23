@@ -34,6 +34,12 @@ _LAGRANGE_CODE = {"HUR": "Hurston", "CRU": "Crusader", "ARC": "ArcCorp", "MIC": 
 # Name pattern -> (system, body). First match wins; Lagrange names are
 # handled before these. "Pyro V L5" style names work through the Pyro rule.
 BODY_RULES = [
+    # Shubin facility codes start with the planet: SAL-2 (ArcCorp: Lyria),
+    # SCD-1 (Crusader: Daymar), SMO-10 / SMCa-6 (microTech); before "Shubin"
+    (r"\bS[Aa][A-Za-z]{1,2}-\d", "Stanton", "ArcCorp"),
+    (r"\bS[Cc][A-Za-z]{1,2}-\d", "Stanton", "Crusader"),
+    (r"\bS[Mm][A-Za-z]{1,2}-\d", "Stanton", "microTech"),
+    (r"\bS[Hh][A-Za-z]{1,2}-\d", "Stanton", "Hurston"),
     (r"\bArcCorp|\bArea ?18|\bRiker|\bBaijini|\bLyria|\bWala|\bShubin|\bArcCorp Mining",
      "Stanton", "ArcCorp"),
     (r"\bCrusader|\bOrison|\bAugust Dunlow|\bSeraphim|\bCellin|\bDaymar|\bYela|\bGrim ?HEX"
@@ -46,7 +52,8 @@ BODY_RULES = [
     (r"\bNyx (?:Gateway|Jump)", "Stanton", None),
     (r"\bStanton (?:Gateway|Jump)", "Pyro", None),
     (r"\bPyro ?(VI|IV|V|III|II|I)\b", "Pyro", None),   # body filled in from the numeral
-    (r"\bRuin Station|\bEndgame|\bRat'?s Nest|\bMegumi|\bDudley|\bSlowburn|\bWindfall",
+    (r"\bRuin Station", "Pyro", "Pyro VI"),              # its contracts say so
+    (r"\bEndgame|\bRat'?s Nest|\bMegumi|\bDudley|\bSlowburn|\bWindfall",
      "Pyro", "Pyro V"),
     (r"\bCheckmate|\bStarlight|\bPatch City|\bGaslight|\bOrbituary|\bTerminus|\bPyro\b",
      "Pyro", None),
@@ -129,6 +136,20 @@ def body_of(name):
 def same_place(a, b):
     a, b = (a or "").lower(), (b or "").lower()
     return bool(a and b) and (a in b or b in a)
+
+
+_SYSTEM_ONLY = re.compile(r"^(?:Stanton|Pyro|Nyx)(?: System)?$", re.I)
+
+
+def only_system(name):
+    """The name says no more than a system: "Pyro System"."""
+    return bool(_SYSTEM_ONLY.match((name or "").strip()))
+
+
+def jump_to(a, b):
+    """The system `b` is in when it's another one than `a`'s, else None."""
+    sa, sb = locate(a).system, locate(b).system
+    return sb if sa and sb and sa != sb else None
 
 
 def distance(a, b):

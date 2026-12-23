@@ -27,6 +27,7 @@ place, without the amount (that differs per contract): "Deliver Waste to
 Checkmate ...", amount unknown. With no such twin it's kept without a
 place ("destination not in Game.log").
 """
+import difflib
 import re
 import time
 from dataclasses import dataclass, field
@@ -90,6 +91,7 @@ class Mission:
     contract: str | None = None    # the template's debug name, e.g. HaulCargo_..._SupplyGrade
     markers: dict = field(default_factory=dict)    # objective id -> [(x, y, z)] marker positions
     states: dict = field(default_factory=dict)     # objective id -> last ObjectiveUpserted state
+    screen_pickups: list = field(default_factory=list)  # pickup lines read off the screen
 
     def open(self):
         return [o for o in self.objectives.values() if not o.done]
@@ -233,6 +235,66 @@ class MissionLog:
             if any(_near(a, b) for a in spots for b in other.markers.get(oid, ())):
                 return o
         return None
+
+    def screen_pickups(self, mid, texts):
+        """Pickups read off the contract page (contractshot.py), e.g.
+        "Collect Quartz from Shubin Mining Facility SCD-1": hauling contracts
+        never say in Game.log where the cargo is, only that there's a pickup
+        marker (pickup_<id>_N). They take those markers' ids in order, so
+        the log's ObjectiveUpserted COMPLETED closes them; extra ones get
+        ids of their own. Left alone when the log names the pickups itself."""
+        m = self.missions.get(mid)
+        if m is None or not texts or m.screen_pickups == texts:
+            return
+
+        def n(oid):
+            tail = oid.rsplit("_", 1)[-1]
+            return (int(tail) if tail.isdigit() else 0, oid)
+        oids = sorted({o for o in list(m.markers) + list(m.objectives) if o.startswith("pickup")},
+                      key=n)
+        if any(not m.objectives[o].inferred and m.objectives[o].place
+               for o in oids if o in m.objectives):
+            return
+        cargos = {o.cargo for o in m.objectives.values() if o.kind == "deliver" and o.cargo}
+        lines = []
+        for text in texts:                    # "Titanlum": as the log spells what's delivered
+            got = _PICKUP.match(text)
+            near = got and difflib.get_close_matches(got[3], cargos, 1, 0.8)
+            if near:
+                text = text[:got.start(3)] + near[0] + text[got.end(3):]
+            if text not in lines:
+                lines.append(text)
+        for i, text in enumerate(lines):
+            oid = oids[i] if i < len(oids) else f"screen_pickup_{i}"
+            o = m.objectives[oid] = Objective(oid, text)
+            o.done = m.states.get(oid) in ("COMPLETED", "FAILED", "ABANDONED", "CANCELLED")
+        m.screen_pickups = list(texts)
+
+    def screen_drops(self, mid, drops):
+        """Where the cargo goes, read off the contract page ([[cargo, place,
+        SCU]]), for deliveries the log gives only a system ("to Pyro System")
+        or no destination at all."""
+        from .starmap import only_system
+        m = self.missions.get(mid)
+        if m is None:
+            return
+        rest = list(drops)
+        vague = []
+        for o in m.objectives.values():
+            if o.kind != "deliver":
+                continue
+            near = [d for d in rest if o.cargo and difflib.SequenceMatcher(
+                None, d[0].lower(), o.cargo.lower()).ratio() >= 0.8
+                and (not o.scu or o.scu[1] == d[2])]
+            if near:
+                rest.remove(near[0])
+                if not o.place or only_system(o.place):
+                    o.place = near[0][1]
+            elif o.inferred and not o.place:
+                vague.append(o)
+        if len(vague) == len(rest):              # the ones the log says nothing about, in order
+            for o, (cargo, place, scu) in zip(vague, rest):
+                o.cargo, o.place, o.scu = cargo, place, (0, scu)
 
     def end(self, mid):
         self.missions.pop(mid, None)

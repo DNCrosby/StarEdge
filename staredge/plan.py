@@ -100,10 +100,14 @@ class MissionPrefs:
 
     def capacity(self, ship=None):
         """SCU the ship holds: the override, else the wiki's number for `ship`
-        (or the ship the deck last saw), else None (no limit)."""
+        (or the one you picked to haul with, or last flew), else None (no limit)."""
         if self.capacity_override:
             return self.capacity_override
-        return self.cargo.get(ship or self.ship)
+        return self.cargo.get(ship or self.intent or self.ship)
+
+    def fleet_holds(self):
+        """[(SCU, ship class)] of your cargo fleet, smallest hold first."""
+        return sorted((self.cargo[f], f) for f in self.fleet if self.cargo.get(f))
 
     def set_intent(self, ship):
         """The ship you mean to haul with (None: the ship last flown)."""
@@ -185,6 +189,10 @@ MAX_VALUED = 8              # contracts valued one by one (more: skip the values
 UNDONE_MIN = 120.0          # cost of leaving a job out of the plan
 LATE_MIN = 45.0             # cost of finishing a contract after its time limit...
 LATE_PER_MIN = 2.0          # ...plus this per minute over
+# TODO: turn back on later. Off since 2026-12-23 at the user's request: time
+# limits are still tracked and shown ("28 min left"), but don't raise the striped
+# warning, mark a contract LATE or change the order of the stops.
+TIME_LIMITS = False
 ON_THE_WAY_MIN = 2.0        # a contract adding less than this is "on the way"
 
 
@@ -221,6 +229,8 @@ class PlannedStop:
     load_after: int | None = None                 # SCU aboard when leaving
     leg_min: float = 0.0                          # flying here from the stop before
     leg_gm: float | None = None
+    jump: str | None = None                       # the system jumped to on the way here
+    trip: int = 0                                 # >1: back here for the rest (hold too small)
     eta_min: float = 0.0                          # minutes from now to leaving here
 
     def lines(self):
@@ -250,7 +260,7 @@ class ContractValue:
 
     @property
     def late(self):
-        return (self.limit_left is not None and self.done_at is not None
+        return (TIME_LIMITS and self.limit_left is not None and self.done_at is not None
                 and self.done_at > self.limit_left)
 
     @property
@@ -266,6 +276,15 @@ class ContractValue:
 
 
 @dataclass
+class Alarm:
+    """The striped warning: what's wrong, why, and what would help."""
+    title: str
+    reasons: list
+    tip: str | None = None
+    short: str = ""               # for a small space: "2 TRIPS: 424 SCU, hold 288"
+
+
+@dataclass
 class Route:
     stops: list = field(default_factory=list)       # [PlannedStop]
     minutes: float = 0.0
@@ -275,6 +294,7 @@ class Route:
     warnings: list = field(default_factory=list)    # [(level, text)]: "caution" / "info"
     complete: bool = True
     peak_load: int = 0
+    alarm: object = None                            # Alarm: why it can't be run as it is
 
     @property
     def reward(self):
@@ -478,6 +498,7 @@ class _Problem:
         n.place = name
         n.peak = max(n.peak, n.load)
         stop.leg_min, stop.leg_gm, stop.eta_min = leg, gm, n.t
+        stop.jump = starmap.jump_to(s.place, name)
         stop.load_after = n.load
         return n, stop
 
@@ -527,6 +548,8 @@ class _Problem:
     # ---- search -----------------------------------------------------------
     def late_cost(self, s):
         cost = 0.0
+        if not TIME_LIMITS:
+            return cost
         for mid, at in s.finish.items():
             limit = self.deadlines.get(mid)
             if limit is not None and at is not None and at > limit:
@@ -570,14 +593,15 @@ class _Problem:
 
 
 def plan_route(missions, here=None, capacity=None, hidden=(), deadlines=None, terms=None,
-               max_stops=14, node_limit=NODE_LIMIT, value_contracts=True):
+               max_stops=14, node_limit=NODE_LIMIT, value_contracts=True, ships=()):
     """The route for the open objectives of `missions` (missions.Mission, oldest
     first): stops in order with what to load and drop at each, travel times,
     and what each contract brings.
 
     `here`: names of where you are. `capacity`: SCU (None: no limit).
     `deadlines`: {mission id: minutes left}. `terms`: {mission id: (reward,
-    rep, blueprint)} for the contract values.
+    rep, blueprint)} for the contract values. `ships`: [(SCU, class)] of your
+    fleet, to name one that needs no second trip.
 
     Model: a delivery can be made once its cargo is aboard. Cargo with an open
     pickup in the same contract is aboard only after that pickup; cargo with
@@ -612,12 +636,23 @@ def plan_route(missions, here=None, capacity=None, hidden=(), deadlines=None, te
         route.values[mid] = ContractValue(mid, titles.get(mid), reward, added,
                                           deadlines.get(mid), end.finish.get(mid), rep, bp)
     route.warnings = _warnings(route, prob, here_names)
+    route.alarm = _alarm(route, prob, missions, here_names, capacity, hidden, deadlines,
+                         max_stops, ships)
     lost = [m for m in missions if m.id not in hidden
             and any(o.kind == "deliver" and not o.place for o in m.open())]
     if lost:
         n = len(lost)
         route.warnings.insert(0, ("caution", f"{n} contract{'s' if n > 1 else ''}: drop-off "
                                   "not in Game.log (check mobiGlas)"))
+    done = ("COMPLETED", "FAILED", "ABANDONED", "CANCELLED")
+    no_pickup = [m for m in missions if m.id not in hidden
+                 and any(oid.startswith("pickup") and oid not in m.objectives
+                         and getattr(m, "states", {}).get(oid) not in done
+                         for oid in getattr(m, "markers", {}))]
+    if no_pickup:
+        n = len(no_pickup)
+        route.warnings.insert(0, ("caution", f"{n} contract{'s' if n > 1 else ''}: pickup "
+                                  "not in Game.log, cargo taken as aboard (check mobiGlas)"))
     return route
 
 
@@ -627,17 +662,59 @@ def plan(missions, here=None, capacity=None, hidden=(), max_stops=14):
                       value_contracts=False).stops
 
 
+def _trips(route):
+    """The most times one place is loaded at; numbers those stops (trip)."""
+    seen = {}
+    for st in route.stops:
+        if st.loads():
+            k = st.place.lower()
+            seen[k] = st.trip = seen.get(k, 0) + 1
+    return max(seen.values(), default=0)
+
+
+def _alarm(route, prob, missions, here_names, capacity, hidden, deadlines, max_stops, ships):
+    """Alarm when the contracts can't be done in one trip, or not in time."""
+    trips = _trips(route)
+    reasons, tip, brief, single = [], None, "", True
+    if prob.jobs and capacity is not None and (trips > 1 or not route.complete):
+        big = _Problem(missions, here_names, None, hidden, deadlines)
+        _, one, _ = big.solve(big.start(), max_stops, VALUE_NODE_LIMIT)
+        if one.peak > capacity:
+            single = False
+            many = f"{trips} trips" if route.complete else "more trips than can be planned"
+            reasons.append(f"Cargo size: {one.peak:,} SCU to carry, your hold takes {capacity:,}. "
+                           f"It needs {many}." if capacity else
+                           f"Cargo size: {one.peak:,} SCU to carry, and this ship has no cargo hold.")
+            brief = f"{trips if route.complete else 'MANY'} TRIPS: {one.peak:,} SCU, HOLD {capacity:,}" \
+                if capacity else f"NO HOLD: {one.peak:,} SCU TO CARRY"
+            fits = next((s for s in ships if s[0] >= one.peak), None)
+            if fits:
+                tip = f"In one trip with your {ship_name(fits[1])} ({fits[0]:,} SCU)"
+                if route.complete and route.minutes - one.t >= 1:
+                    tip += f", ~{route.minutes - one.t:.0f} min less"
+            elif ships:
+                tip = "No ship in your cargo fleet holds that much"
+    if single and not route.complete and prob.jobs:
+        single = False
+        reasons.append("Too many stops for one route: some of the jobs are left out.")
+        brief = "TOO MANY STOPS"
+    for v in route.values.values():
+        if v.late:
+            reasons.append(f"Time limit: {short(v.title)} takes ~{v.done_at:.0f} min, "
+                           f"{max(0, v.limit_left):.0f} min left.")
+            brief = brief or f"TOO LATE: {v.done_at:.0f} MIN, {max(0, v.limit_left):.0f} LEFT"
+    if not reasons:
+        return None
+    return Alarm("NOT POSSIBLE IN TIME" if single else "NOT POSSIBLE IN A SINGLE TRIP", reasons, tip, brief)
+
+
+def ship_name(cls):
+    """'Hull B' for MISC_Hull_B."""
+    return " ".join(cls.split("_")[1:]) or cls
+
+
 def _warnings(route, prob, here_names):
     out = []
-    for v in route.values.values():
-        name = short(v.title)
-        if v.late:
-            out.append(("caution", f"{name}: ~{v.done_at:.0f} min, {v.limit_left:.0f} min left"))
-    split = [st for st in route.stops for j in st.loads() if j.trip]
-    if split:
-        out.append(("info", f"hold too small for one trip: {len(split)} split loads"))
-    if not route.complete and prob.jobs:
-        out.append(("caution", "route doesn't cover every job (too many stops)"))
     unknown = sorted({st.place for st in route.stops if starmap.locate(st.place).system is None})
     if unknown:
         out.append(("info", "times are guesses for " + ", ".join(unknown[:3])))

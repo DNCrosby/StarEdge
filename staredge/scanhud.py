@@ -30,8 +30,14 @@ SEEN_S = 20 * 60         # and for how long
 SETTLE_S = 1.2           # a signature is listed as seen after this long
 GROUND_M = 10_000        # radar altitude under this: over ground, gems are likely
 
+UNKNOWN = "no rock, gem or salvage has this signature"
+UNKNOWN_MOVING = "the number keeps changing: a ship or other contact, not a rock"
+PIN_S = 15               # the same number with and without the pin's digit, this close
+MOVING = 3               # this many unknown numbers in PIN_S: it's changing
+
+current = None           # the panel's data last worked out (also for the Edge's HUD page)
 enabled = False          # a Feeder is running (set by app.py)
-shown = True             # the panel is on (the scan panel hotkey)
+shown = False            # the panel is on (the scan panel hotkey)
 
 # Signature of one rock, by the ore that gives the deposit its name. Community
 # tables (starvein.app, scminer.rocks for 5.0; they agree); Gold, Aslarite,
@@ -114,6 +120,7 @@ class Scan:
         self.active_at = -1e9
         self.last = None
         self.since = 0.0          # when the current signature first read
+        self.unknown = {}         # numbers that match nothing -> when last read
 
     def model(self, s, now=None):
         """The panel's data, or None when there's nothing to show."""
@@ -127,6 +134,12 @@ class Scan:
         sig = s.screen.get("signature") if mode == "SCANNING" else None
         if sig is not None:
             sig = without_pin(sig)
+            self.unknown = {k: t for k, t in self.unknown.items() if now - t < PIN_S}
+            if not identify(sig):
+                rest = str(int(sig))[1:]          # 24,466 right after 4,466: the pin again
+                if len(rest) >= 4 and int(rest) in self.unknown:
+                    sig = int(rest)
+                self.unknown[int(sig)] = now
         if sig != self.last:
             self.since = now
         alt = s.radar_altitude
@@ -150,7 +163,7 @@ class Scan:
                      for x in self.uex.sales("salvage")[1]]
 
         def entry(value, over_ground):
-            return {"sig": int(value), "matches": [
+            return {"sig": int(value), "moving": len(self.unknown) >= MOVING, "matches": [
                 {**m, **price_of(m, ores)} for m in identify(value, over_ground)]}
         return {"mode": mode or "", "system": system, "salvage": scrap,
                 "prices": self.uex is not None,
@@ -166,10 +179,12 @@ class Feeder(threading.Thread):
         self.state, self.scan = state, Scan(uex)
 
     def run(self):
+        global current
         last, at = None, 0.0
         while True:
             try:
-                model = self.scan.model(self.state.snapshot()) if shown else None
+                current = self.scan.model(self.state.snapshot())
+                model = current if shown else None
                 now = time.time()
                 if model != last or (model is not None and now - at > 1.0):
                     write(model, now)

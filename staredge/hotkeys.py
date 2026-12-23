@@ -2,7 +2,7 @@
 
 hotkeys.json in the config folder maps command ids (commands.py) to combos:
 
-    {"hud.server": "ctrl+alt+1", "edge.page1": "ctrl+alt+6", "contract.remove": ""}
+    {"hud.server": "ctrl+semicolon", "edge.page1": "ctrl+minus", "contract.remove": ""}
 
 A missing id takes its default; "" leaves the command without a hotkey. The
 file is read again when it changes, so edits apply at once.

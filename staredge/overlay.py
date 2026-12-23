@@ -43,6 +43,7 @@ from .contractinfo import clean_title
 from .gamelog import LogExtras, LogFollower
 from .paths import AutoChannel, game_log
 from .plan import money
+from .starmap import LOCAL_HOP_MIN
 from . import scanhud, serverhud
 
 CORNERS = ("top-right", "top-left", "bottom-right", "bottom-left")
@@ -62,6 +63,7 @@ ORANGE = (240, 136, 62)
 AMBER = (210, 153, 34)
 RED = (248, 81, 73)
 GREY = (110, 118, 129)
+MAROON, MAROON_LIGHT = (72, 10, 24), (112, 22, 42)      # the striped warning
 
 
 def build(extras, always=False, focus=None):
@@ -73,7 +75,7 @@ def build(extras, always=False, focus=None):
     ids = [c[0] for c in contracts]
     detail = extras.contract_detail(focus) if focus in ids else None
     return {"world": extras.world(), "route": extras.route(), "contracts": contracts,
-            "capacity": extras.capacity(), "ship": extras.prefs.ship,
+            "capacity": extras.capacity(), "ship": extras.prefs.intent or extras.prefs.ship,
             "focus": focus if detail else None, "focus_detail": detail,
             "focus_n": (ids.index(focus) + 1, len(ids)) if detail else None}
 
@@ -278,6 +280,39 @@ class Painter:
             h = yy - top + 4 * k
         return top + h + 8 * k
 
+    def alarm(self, p, al, x0, x1, y):
+        """The contracts can't be run like this: why, on diagonal maroon stripes."""
+        k = self.k
+        q = self.q
+        inner = x1 - x0 - 20 * k
+        body = [(t, 8.8, (255, 236, 238)) for r in al.reasons[:3] for t in self.wrap(r, 8.8, inner, True, 3)]
+        if al.tip:
+            body += [(t, 8.8, (255, 205, 120)) for t in self.wrap(al.tip, 8.8, inner, True, 2)]
+        h = 30 * k + len(body) * 15 * k + 5 * k
+        from PySide6.QtGui import QPainterPath, QPolygonF
+        clip = QPainterPath()
+        clip.addRoundedRect(q["QRectF"](x0, y, x1 - x0, h), 7, 7)
+        p.save()
+        p.setClipPath(clip, q["Qt"].IntersectClip)
+        p.fillRect(q["QRectF"](x0, y, x1 - x0, h), self.color(MAROON, 245))
+        p.setPen(q["Qt"].NoPen)
+        p.setBrush(self.color(MAROON_LIGHT, 245))
+        w = 13 * k
+        x = x0 - h
+        while x < x1:
+            P = q["QPointF"]
+            p.drawPolygon(QPolygonF([P(x, y + h), P(x + w, y + h), P(x + w + h, y), P(x + h, y)]))
+            x += 2 * w
+        p.restore()
+        self.rrect(p, x0, y, x1 - x0, h, 7, line=self.color(RED, 200), lw=1.2)
+        self.icon(p, x0 + 10 * k, y + 7 * k, "alert", 11, (255, 236, 238))
+        self.text(p, x0 + 29 * k, y + 8 * k, al.title, 9.6, (255, 255, 255), bold=True, spacing=0.6)
+        yy = y + 28 * k
+        for t, pt, rgb in body:
+            self.text(p, x0 + 10 * k, yy, t, pt, rgb, bold=True)
+            yy += 15 * k
+        return y + h + 9 * k
+
     # the panel -------------------------------------------------------------
     def paint(self, p, m, width):
         k = self.k
@@ -311,6 +346,9 @@ class Painter:
         focus = m.get("focus")
         if focus:
             y = self.objectives_card(p, m, x0, x1, y)
+
+        if route.alarm:
+            y = self.alarm(p, route.alarm, x0, x1, y)
 
         # totals tiles
         rate = route.per_hour()
@@ -358,8 +396,11 @@ class Painter:
             for i, st in enumerate(shown):
                 if not st.here:
                     # the leg flown to this stop
-                    leg = (f"{st.leg_gm:.0f} Gm · {st.leg_min:.0f} min" if st.leg_gm
-                           else f"nearby · {st.leg_min:.0f} min" if st.leg_min else "")
+                    how = (f"jump to {st.jump}" if st.jump else f"{st.leg_gm:.0f} Gm" if st.leg_gm
+                           else "nearby" if st.leg_min <= LOCAL_HOP_MIN else "quantum")
+                    leg = f"{how} · {st.leg_min:.0f} min" if st.leg_min else ""
+                    if st.trip > 1:
+                        leg = f"back for trip {st.trip}" + (f" · {leg}" if leg else "")
                     if leg:
                         if i == 0:
                             self.line(p, nx, y + 2 * k, nx, y + 14 * k, GREY, dashed=True)
@@ -563,19 +604,36 @@ class ServerPainter(Painter):
                 y += 14 * k
             return y + pad - 4 * k
 
-        # the three that matter: tiles
-        tiles = [(_num(sfps), "SERVER FPS", server_fps_color(sfps)),
+        # the three that matter, then the player counts: tiles
+        pl = m.get("players")
+        if pl:
+            ago = max(0, (m.get("at") or time.time()) - pl["at"]) / 60
+            rgb = MUTED if ago > 15 else GREEN
+            prow = [(str(pl["shard"]), "SHARD PLAYERS", rgb),
+                    (str(pl["server"]), "SERVER PLAYERS", rgb),
+                    ("now" if ago < 1 else f"{ago:.0f} min" if ago < 60 else f"{ago / 60:.0f} h",
+                     "READ", rgb)]
+        else:
+            prow = [("–", "SHARD PLAYERS", MUTED), ("–", "SERVER PLAYERS", MUTED),
+                    (m.get("players_note") or "not shown", "READ", MUTED)]
+        rows = ([(_num(sfps), "SERVER FPS", server_fps_color(sfps)),
                  (_num(ping), "PING ms", ping_color(ping)),
-                 (_num(loss, "{:.1f}%"), "PACKET LOSS", loss_color(loss))]
+                 (_num(loss, "{:.1f}%"), "PACKET LOSS", loss_color(loss))], prow)
         gap = 6 * k
         tw = (inner - 2 * gap) / 3
-        for i, (val, label, rgb) in enumerate(tiles):
-            tx = x0 + i * (tw + gap)
-            self.rrect(p, tx, y, tw, 42 * k, 6, fill=self.color(TEXT, 14), line=self.color(TEXT, 26), lw=0.6)
-            self.rrect(p, tx, y + 8 * k, 3 * k, 26 * k, 1.5, fill=self.color(rgb, 200))
-            self.text(p, tx + 10 * k, y + 4 * k, val, 13, rgb, bold=True)
-            self.text(p, tx + 10 * k, y + 26 * k, label, 6.8, MUTED, spacing=0.6)
-        y += 50 * k
+        for tiles in rows:
+            for i, (val, label, rgb) in enumerate(tiles):
+                tx = x0 + i * (tw + gap)
+                self.rrect(p, tx, y, tw, 42 * k, 6, fill=self.color(TEXT, 14),
+                           line=self.color(TEXT, 26), lw=0.6)
+                self.rrect(p, tx, y + 8 * k, 3 * k, 26 * k, 1.5, fill=self.color(rgb, 200))
+                big = len(val) <= 7
+                self.text(p, tx + 10 * k, y + (4 if big else 9) * k,
+                          val if big else self.elide(val, 8.0, tw - 14 * k),
+                          13 if big else 8.0, rgb, bold=True)
+                self.text(p, tx + 10 * k, y + 26 * k, label, 6.8, MUTED, spacing=0.6)
+            y += 48 * k
+        y += 2 * k
 
         # the last few minutes
         mins = max(1, round(len(hist.get("server_fps") or []) / 60))
@@ -592,14 +650,6 @@ class ServerPainter(Painter):
             y += 36 * k
 
         # details
-        pl = m.get("players")
-        if pl:
-            ago = max(0, (m.get("at") or time.time()) - pl["at"]) / 60
-            self.row(p, x0, x1, y, "PLAYERS",
-                     f"{pl['shard']} shard · {pl['server']} server · "
-                     + ("just now" if ago < 1 else f"{ago:.0f} min ago"),
-                     MUTED if ago > 15 else TEXT)
-            y += 15 * k
         smin, smax = now.get("server_min_ms"), now.get("server_max_ms")
         if smin is not None or smax is not None:
             self.row(p, x0, x1, y, "SERVER FRAME",
@@ -705,8 +755,13 @@ class ScanPainter(Painter):
         inner = x1 - x0
         sw = self.text(p, x1, y + 3 * k, f"{now['sig']:,}", 12, TEXT, bold=True, right=True)
         if best is None:
-            self.text(p, x0, y + 4 * k, "no known match", 10.5, MUTED, bold=True)
-            return y + 26 * k
+            from .scanhud import UNKNOWN, UNKNOWN_MOVING
+            self.text(p, x0, y + 4 * k, "not a known rock", 10.5, AMBER, bold=True)
+            y += 24 * k
+            for line in self.wrap(UNKNOWN_MOVING if now.get("moving") else UNKNOWN, 8.0, inner):
+                self.text(p, x0, y, line, 8.0, MUTED)
+                y += 14 * k
+            return y + 2 * k
         name = f"{best['n']} × {best['name']}"
         size = 15 if self.width_of(name, 15, True) <= inner - sw - 10 * k else 11
         self.text(p, x0, y + (0 if size == 15 else 3) * k,
@@ -779,7 +834,7 @@ def render_image(model, scale=1.0, opacity=0.72, width=WIDTH, cls=None):
 
 def window_rect(win):
     """(x, y, w, h) of the game window on the screen, or None."""
-    return win.rect()
+    return win.rect() if win is not None else None
 
 
 def _across(corner):
@@ -818,7 +873,10 @@ def main(argv=None):
     ap.add_argument("--game-root", help="Star Citizen's folder (the one holding LIVE, PTU)")
     ap.add_argument("--follow-app", action="store_true",
                     help="quit when StarEdge stops writing its panel file (started by StarEdge)")
+    ap.add_argument("--demo", action="store_true",
+                    help="made-up contracts, and no game window needed")
     args = ap.parse_args(argv)
+    args.always = args.always or args.demo
     from . import paths
     from .platform import overlay_qpa, place_window
     paths.set_game_root(args.game_root)
@@ -835,7 +893,11 @@ def main(argv=None):
 
     channel = AutoChannel(args.channel)
     extras = LogExtras(lookup_cargo=not args.no_download)
-    LogFollower(args.game_log or (lambda: game_log(channel())), extras).start()
+    if args.demo:
+        from .demo import demo_extras
+        extras = demo_extras()
+    else:
+        LogFollower(args.game_log or (lambda: game_log(channel())), extras).start()
     app = QApplication(["staredge-overlay"])
 
     if args.preview:
@@ -887,7 +949,7 @@ def main(argv=None):
     panel = Panel()
     server = Panel(ServerPainter, SERVER_WIDTH)
     scan = Panel(ScanPainter, SCAN_WIDTH)
-    game = GameWindow()
+    game = None if args.demo else GameWindow()
     last = {"sig": None}
 
     def place(win, rect, corner, beyond=0):
@@ -912,12 +974,15 @@ def main(argv=None):
         return False
 
     gone = {"since": None}
+    parent = os.getppid()
 
     def app_alive():
         """--follow-app: StarEdge writes server_hud.json every second; gone
         for APP_GONE_S means it stopped (or crashed): stop too."""
         if not args.follow_app:
             return True
+        if os.name != "nt" and os.getppid() != parent:       # it's gone (a crash too)
+            return False
         try:
             age = time.time() - serverhud.FILE.stat().st_mtime
         except OSError:
@@ -935,7 +1000,7 @@ def main(argv=None):
         if hidden():
             return
         rect = window_rect(game)
-        ctl = serverhud.controls()        # the ROUTE and SWAP hotkeys
+        ctl = serverhud.controls(route=not args.follow_app)       # the ROUTE and SWAP hotkeys
         route_corner = _across(args.corner) if ctl["swap"] else args.corner
         server_corner = args.server_corner or _across(args.corner)
         if ctl["swap"]:
@@ -944,8 +1009,8 @@ def main(argv=None):
             panel.hide()
             last["sig"] = None
         else:
-            model = (build(extras, args.always, ctl["focus"]) if (rect or args.always)
-                     else None)
+            model = (build(extras, True, ctl["focus"]) if args.demo else
+                     build(extras, args.always, ctl["focus"]) if (rect or args.always) else None)
             if model is None:
                 panel.hide()
                 last["sig"] = None
