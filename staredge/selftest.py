@@ -7,6 +7,7 @@ number off a picture. Writes a report; exit code 1 when something fails.
 """
 import os
 import sys
+import time
 import traceback
 from pathlib import Path
 
@@ -62,6 +63,23 @@ def _https():
     return f"{ssl.OPENSSL_VERSION}, {n} CA certificates loaded"
 
 
+def _sound():
+    import miniaudio
+    from . import sound
+    sound.backends = [miniaudio.Backend.NULL]          # no sound card on the build machines
+    voice = sound._Voice()
+    voice.hit(sound.louder(sound.click(), 50))
+    dev = sound._open(voice)
+    for _ in range(100):
+        if voice.at:
+            break
+        time.sleep(0.02)
+    dev.close()
+    if not voice.at:
+        raise RuntimeError("nothing was played")
+    return f"miniaudio {miniaudio.__version__}"
+
+
 def _ocr():
     from PIL import Image, ImageDraw, ImageFont
     from .ocr import Engine, signature
@@ -82,7 +100,7 @@ def main(argv):
     from .app import load_fonts
     qapp = QApplication(["StarEdge"])
     load_fonts()
-    tests = [_backend, _fonts, _edge, _windows, _telemetry, _https]
+    tests = [_backend, _fonts, _edge, _windows, _telemetry, _https, _sound]
     if "--ocr" in argv:
         tests.append(_ocr)
     lines, failed = [f"StarEdge {__version__} on {sys.platform}, Python {sys.version.split()[0]}"], 0

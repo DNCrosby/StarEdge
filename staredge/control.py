@@ -17,12 +17,13 @@ Minimise it to keep StarEdge running, or start it in the tray.
 import logging
 import time
 
-from PySide6.QtCore import Qt, QTime, QTimer
+from PySide6.QtCore import QEvent, QObject, Qt, QTime, QTimer
 from PySide6.QtGui import QAction, QBrush, QColor, QIcon
-from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
-                               QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
+                               QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QHeaderView,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
-                               QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSystemTrayIcon,
+                               QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSpinBox,
+                               QSystemTrayIcon,
                                QTabWidget, QTimeEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
                                QWidget)
 
@@ -44,6 +45,30 @@ def _label(text, wrap=True, muted=False):
     if muted:
         lab.setStyleSheet("color: #8b949e;")
     return lab
+
+
+class _WheelGuard(QObject):
+    """The wheel scrolls the tab; it changes a slider, number or list only once
+    that was clicked."""
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Wheel and not obj.hasFocus():
+            ev.ignore()                      # on to the tab
+            return True
+        return False
+
+
+def _scrolled(w):
+    """A tab's page with scroll bars for when the window is too small for it."""
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.NoFrame)
+    area.setWidget(w)
+    guard = _WheelGuard(area)
+    for kind in (QSlider, QSpinBox, QTimeEdit, QComboBox):
+        for box in w.findChildren(kind):
+            box.setFocusPolicy(Qt.StrongFocus)      # not by the wheel
+            box.installEventFilter(guard)
+    return area
 
 
 # ---- recording a hotkey ------------------------------------------------------------
@@ -199,13 +224,19 @@ class ControlWindow(QMainWindow):
         self.resize(980, 720)
         winplace.restore(self, "control", app.qapp)
         tabs = QTabWidget()
-        tabs.addTab(self._status_tab(), "Status")
+        tabs.addTab(_scrolled(self._status_tab()), "Status")
         from .edgetab import EdgeTab
         self.edge_tab = EdgeTab(self.app)
-        tabs.addTab(self.edge_tab, "Edge")
-        tabs.addTab(self._hotkeys_tab(), "Hotkeys")
-        tabs.addTab(self._options_tab(), "Options")
-        tabs.addTab(self._log_tab(), "Log")
+        tabs.addTab(_scrolled(self.edge_tab), "Edge")
+        tabs.addTab(_scrolled(self._hotkeys_tab()), "Hotkeys")
+        tabs.addTab(_scrolled(self._options_tab()), "Options")
+        from .soundtab import SoundTab
+        self.sound_tab = SoundTab(self.app.settings, self._keep)
+        tabs.addTab(_scrolled(self.sound_tab), "Sounds")
+        tabs.addTab(_scrolled(self._log_tab()), "Log")
+        from .abouttab import AboutTab
+        self.about_tab = AboutTab(self.app)
+        tabs.addTab(_scrolled(self.about_tab), "About")
         self.setCentralWidget(tabs)
         self._tray()
         self.timer = QTimer(self)
@@ -228,7 +259,7 @@ class ControlWindow(QMainWindow):
         restart.triggered.connect(lambda: self.app.restart())
         quit_ = QAction("Quit", menu)
         quit_.triggered.connect(self.app.quit)
-        edge = QAction("Edge display enabled", menu)
+        edge = QAction("Enable secondary monitor", menu)
         edge.setCheckable(True)
         edge.setChecked(self.app.settings["edge_on"])
         edge.triggered.connect(self._enable_edge)
@@ -252,6 +283,7 @@ class ControlWindow(QMainWindow):
         if not self._closing:
             self._closing = True
             self.timer.stop()
+            self._keep_scale()
             winplace.track(self, "control", closing=True)
             QTimer.singleShot(0, self.app.quit)
 
@@ -263,13 +295,13 @@ class ControlWindow(QMainWindow):
         f = QFormLayout()
         f.addRow("Telemetry", self.st["telemetry"])
         f.addRow("Game", self.st["game"])
-        self.edge_box = QCheckBox("Enabled")
+        self.edge_box = QCheckBox("Enable")
         self.edge_box.setToolTip("Off: only the HUD over the game and the hotkeys")
         self.edge_box.clicked.connect(self._enable_edge)       # by hand only, not setChecked
         erow = QHBoxLayout()
         erow.addWidget(self.st["edge"], 1)
         erow.addWidget(self.edge_box)
-        f.addRow("Xeneon Edge", erow)
+        f.addRow("Secondary Monitor", erow)
         f.addRow("Overlay", self.st["overlay"])
         f.addRow("Hotkeys", self.st["hotkeys"])
         g = QGroupBox("Now")
@@ -349,6 +381,56 @@ class ControlWindow(QMainWindow):
         row.addStretch(1)
         lay.addLayout(row)
         row = QHBoxLayout()
+        low, high = settings_mod.HUD_SCALES
+        self.hud_scale = QSlider(Qt.Horizontal)
+        self.hud_scale.setRange(low, high)
+        self.hud_scale.setSingleStep(5)
+        self.hud_scale.setPageStep(5)
+        self.hud_scale.setMinimumWidth(260)
+        self.hud_scale.setToolTip(f"{low}% to {high}% of the normal size; arrow keys: 5% at a time")
+        self.hud_scale.setValue(self.app.settings["hud_scale"])
+        self.hud_scale_text = QLabel(f"{self.hud_scale.value()}%")
+        self.hud_scale_text.setMinimumWidth(48)
+        normal = QPushButton("100%")
+        normal.setToolTip("Back to the normal size")
+        normal.clicked.connect(lambda: self.hud_scale.setValue(100))
+        self._scale_timer = QTimer(self)             # saved once the slider rests
+        self._scale_timer.setSingleShot(True)
+        self._scale_timer.setInterval(400)
+        self._scale_timer.timeout.connect(self._keep_look)
+        self.hud_scale.valueChanged.connect(self._hud_scaled)
+        row.addWidget(_label("Size:"))
+        row.addWidget(self.hud_scale, 1)
+        row.addWidget(self.hud_scale_text)
+        row.addWidget(normal)
+        row.addStretch(1)
+        lay.addLayout(row)
+        row = QHBoxLayout()
+        from .overlay import MARGIN, TOP
+        screens = [s.size() for s in QApplication.screens()]
+        wide, high = max(s.width() for s in screens), max(s.height() for s in screens)
+        top = self.app.settings["overlay_corner"].startswith("top")
+        self.hud_out, self.hud_up = QSpinBox(), QSpinBox()       # no further than the window's edges
+        self.hud_out.setRange(-wide // 2, MARGIN)
+        self.hud_up.setRange(-high if top else -MARGIN, TOP if top else high)
+        self.hud_out.setToolTip("Plus: out, to the sides of the screen. Minus: in, towards the middle.")
+        self.hud_up.setToolTip("Plus: up. Minus: down.")
+        for text, box, key in (("Move out (+) / in (−):", self.hud_out, "hud_out"),
+                               ("up (+) / down (−):", self.hud_up, "hud_up")):
+            box.setSingleStep(10)
+            box.setSuffix(" px")
+            box.setMinimumWidth(110)
+            box.setValue(self.app.settings[key])
+            box.valueChanged.connect(self._hud_moved)
+            row.addWidget(_label(text))
+            row.addWidget(box)
+        back = QPushButton("Reset")
+        back.setToolTip("Back into the corners")
+        back.clicked.connect(lambda: (self.hud_out.setValue(0), self.hud_up.setValue(0)))
+        row.addWidget(back)
+        row.addStretch(1)
+        lay.addLayout(row)
+        row = QHBoxLayout()
         self.players_btn = QPushButton("Refresh the player counts")
         self.players_btn.setToolTip("Types r_displayinfo 3 into the game's console, reads it and turns it off "
                                     "again: about 2 seconds. Click the game right after pressing this.")
@@ -365,11 +447,42 @@ class ControlWindow(QMainWindow):
         BY_ID[cid].run(self.app)
         self._refresh_hud()
 
+    def _hud_scaled(self, pct):
+        """The slider moved: the panels follow at once."""
+        from . import serverhud
+        self.hud_scale_text.setText(f"{pct}%")
+        serverhud.scale = pct
+        serverhud.write()
+        self._scale_timer.start()
+
+    def _hud_moved(self, _px):
+        from . import serverhud
+        serverhud.moved = [self.hud_out.value(), self.hud_up.value()]
+        serverhud.write()
+        self._scale_timer.start()
+
+    def _keep_look(self):
+        """Save the panels' size and position."""
+        for key, w in (("hud_scale", self.hud_scale), ("hud_out", self.hud_out), ("hud_up", self.hud_up)):
+            if self.app.settings_saved.get(key) != w.value():
+                self._keep(key, w.value())
+
+    def _keep_scale(self):
+        """Save a change that was only just made, without waiting for the timer."""
+        self.sound_tab.flush()
+        if self._scale_timer.isActive():
+            self._scale_timer.stop()
+            self._keep_look()
+
     def _hud_start_saved(self):
+        self._keep("hud_start", self.hud_start.currentData())
+
+    def _keep(self, key, value):
+        """Save one setting that applies at once."""
         for s in (self.app.settings, self.app.settings_saved):
-            s["hud_start"] = self.hud_start.currentData()
+            s[key] = value
         saved = settings_mod.load()
-        saved["hud_start"] = self.hud_start.currentData()
+        saved[key] = value
         try:
             settings_mod.save(saved)
         except OSError as e:
@@ -384,7 +497,7 @@ class ControlWindow(QMainWindow):
         st = hudstate.stored()
         self.hud_recall.setEnabled(st is not None and serverhud.enabled)
         self.hud_stored.setText("nothing stored yet" if st is None else f"stored: {hudstate.names(st)}")
-        self.players_btn.setEnabled(not players.busy and players.can_read())
+        self.players_btn.setEnabled(not players.busy and players.can_read() and serverhud.connected())
         pl = serverhud.players
         self.players_text.setText(
             players.note() if pl is None or players.busy or players.error else
@@ -481,6 +594,7 @@ class ControlWindow(QMainWindow):
         self.tree.header().setSectionResizeMode(2, QHeaderView.ResizeToContents)
         self.tree.itemSelectionChanged.connect(self._hk_details)
         self.tree.itemDoubleClicked.connect(lambda *_: self._hk_set())
+        self.tree.setMinimumHeight(180)
         lay.addWidget(self.tree, 1)
         self.hk_detail = _label("")
         self.hk_detail.setTextFormat(Qt.RichText)
@@ -660,7 +774,7 @@ class ControlWindow(QMainWindow):
         lay.addWidget(g)
 
         edge = QFormLayout()
-        edge.addRow(check("edge_on", "Edge display enabled (off: only the HUD over the game and the "
+        edge.addRow(check("edge_on", "Enable (off: only the HUD over the game and the "
                                      "hotkeys)"))
         self.opt["display"] = QComboBox()
         self.opt["display"].addItem("Automatic: the Xeneon Edge when connected, else none", "auto")
@@ -724,7 +838,7 @@ class ControlWindow(QMainWindow):
         fleet_btn.clicked.connect(lambda: self._edit_fleet(fleet_btn))
         self._fleet_text(fleet_btn)
         edge.addRow("Cargo fleet", fleet_btn)
-        g = QGroupBox("Xeneon Edge")
+        g = QGroupBox("Secondary Monitor")
         g.setLayout(edge)
         lay.addWidget(g)
 
@@ -760,11 +874,7 @@ class ControlWindow(QMainWindow):
         row.addWidget(save)
         lay.addLayout(row)
         lay.addStretch(1)
-        from PySide6.QtWidgets import QScrollArea
-        sa = QScrollArea()
-        sa.setWidgetResizable(True)
-        sa.setWidget(w)
-        return sa
+        return w
 
     def _bar_ui(self):
         """Bar options only for a monitor; say what the bar will be."""
@@ -801,6 +911,7 @@ class ControlWindow(QMainWindow):
             edit.setText(d)
 
     def _save_options(self, restart):
+        self._keep_scale()
         s = dict(self.app.settings_saved)
         for k, w in self.opt.items():
             if isinstance(w, QCheckBox):
@@ -932,6 +1043,7 @@ class ControlWindow(QMainWindow):
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(5000)
         self.log_view.setStyleSheet("font-family: monospace;")
+        self.log_view.setMinimumHeight(180)
         lay.addWidget(self.log_view, 1)
         self._pending = []
         RING.listeners.append(lambda lvl, text: self._pending.append((lvl, text)))

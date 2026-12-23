@@ -44,7 +44,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from . import edgectl, night, winplace
+from . import edgectl, night, sound, winplace
 from .ledfont import led_elide, led_text, led_width
 from . import fleet as fleetmod
 
@@ -373,6 +373,7 @@ class View:
         """A touch at design coordinates (x, y): run what was drawn there."""
         for r, action in self.hits:
             if r.contains(QPointF(x, y)):
+                sound.play("touch")
                 action()
                 self._market_t = -1e9          # show the change on the next tick
                 return True

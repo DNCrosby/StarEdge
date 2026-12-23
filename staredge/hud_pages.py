@@ -139,7 +139,7 @@ def draw_hud(p, view):
             continue
         why = players.note() if pl is None or players.busy or players.error else "players"
         button(p, view, r, "REFRESH", why, players.busy,
-               None if players.busy or not players.can_read() else _do("hud.players"),
+               None if players.busy or not players.can_read() or not serverhud.connected() else _do("hud.players"),
                sub_color=WARN if players.error else None)
 
     # the cargo ship and the scan
@@ -163,9 +163,11 @@ def _draw_scan(p, r):
         best = now["matches"][0] if now["matches"] else None
         x = r.left() + 340
         if best is None:
-            text(p, x, r.top() + 112, "Not a known rock", 44, WARN, "l")
-            text(p, x, r.top() + 168, scanhud.UNKNOWN_MOVING if now.get("moving")
-                 else scanhud.UNKNOWN, 24, MUTED, "l", bold=False)
+            mix = (now.get("mix") or [None])[0]
+            what = scanhud.mix_text(mix) + " ?" if mix else "Not a known rock"
+            text(p, x, r.top() + 112, what, fit(p, what, 44, 660, 26), WARN, "l")
+            for k, line in enumerate(scanhud.why(now)[:3]):
+                text(p, x, r.top() + 156 + k * 30, elide(p, line, 21, 680), 21, MUTED, "l", bold=False)
         else:
             text(p, x, r.top() + 112, elide(p, f"{best['n']} × {best['name']}", 52, 660, True), 52,
                  ACCENT, "l")

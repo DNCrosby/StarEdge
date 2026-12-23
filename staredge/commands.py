@@ -177,7 +177,7 @@ def _page(app, slot):
     log.info("edge: %s (hotkey)", m)
 
 
-@command("edge.power", "Edge display on / off", "Xeneon Edge")
+@command("edge.power", "Secondary monitor on / off", "Xeneon Edge")
 def edge_power(app):
     """Off: only the overlay over the game and the hotkeys. It stays that way
     until you turn it on again, also after a restart."""

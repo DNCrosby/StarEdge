@@ -426,18 +426,59 @@ def fields(found, spec, none=()):
 
 
 _SIGNATURE = re.compile(r"\D{0,2}([1-9]\d{0,2}[,.]\d{3}|[1-9]\d{3,5})")
+_PIN_SIGNATURE = re.compile(r"\D{0,2}\d[,.]([1-9]\d{0,2}[,.]\d{3})")      # "2,7,170"
+
+
+def _signature_at(found):
+    """(signature, its box, sure) nearest the middle across, or None. Not sure:
+    it has a digit too many in front ("2,7,170", taken off here)."""
+    hits = []
+    for text, _score, box in found:
+        t = text.strip().replace(" ", "")
+        m = _SIGNATURE.fullmatch(t)
+        odd = None if m else _PIN_SIGNATURE.fullmatch(t)
+        if m or odd:
+            n = int(re.sub(r"[,.]", "", (m or odd)[1]))
+            hits.append((abs((box[0] + box[2]) / 2 - 0.5), n, box, bool(m)))
+    return min(hits)[1:] if hits else None
 
 
 def signature(found):
     """The scan signature ('21,500' -> 21500) in OCR `found`: a bare number of
     four digits or more (its pin icon may read as a letter), the one nearest
     the middle across; None without one."""
-    hits = []
-    for text, _score, (x0, _y0, x1, _y1) in found:
-        m = _SIGNATURE.fullmatch(text.strip().replace(" ", ""))
-        if m:
-            hits.append((abs((x0 + x1) / 2 - 0.5), int(re.sub(r"[,.]", "", m[1]))))
-    return min(hits)[1] if hits else None
+    hit = _signature_at(found)
+    return hit[0] if hit else None
+
+
+WHITE = 180              # the digits are white; the pin's colours have a low channel
+
+
+def signature_without_pin(img, found, read):
+    """The signature with the pin icon before it cut off the picture and the
+    rest read again: the pin often reads as a digit, and 2,000 (one salvage
+    panel) as 22,000 (eleven). `read`: Engine.read. The second reading counts
+    only when it's the first one less its leading digit."""
+    import numpy as np
+    from PIL import Image
+    hit = _signature_at(found)
+    if hit is None or hit[0] < 10_000:       # too short to have a digit too many
+        return hit and hit[0]
+    n, (x0, y0, x1, y1), _sure = hit
+    W, H = img.size
+    h = (y1 - y0) * H
+    crop = img.convert("RGB").crop((max(0, int(x0 * W - h * 0.6)), max(0, int(y0 * H - 2)),
+                                    min(W, int(x1 * W + h * 0.4)), min(H, int(y1 * H + 2))))
+    px = np.asarray(crop)
+    white = np.flatnonzero((px.min(axis=2) > WHITE).sum(axis=0) >= 2)
+    if not len(white):
+        return n
+    crop = crop.crop((max(0, int(white[0]) - 3), 0, crop.width, crop.height))
+    back = tuple(int(v) for v in np.median(np.asarray(crop).reshape(-1, 3), axis=0))
+    big = Image.new("RGB", (crop.width * 3 + 60, crop.height * 3 + 40), back)
+    big.paste(crop.resize((crop.width * 3, crop.height * 3), Image.LANCZOS), (30, 20))
+    again = signature([f for f in read(big) if f[1] >= 0.6])
+    return again if again and str(n)[1:] == str(again) else n
 
 
 # "srv" sometimes reads as "5rv": the count is the number after "rv"
@@ -687,7 +728,7 @@ class ScreenReader(threading.Thread):
         if cfg.get("extract") == "gauge":
             return gauge(found, cfg.get("label", "")), texts, {}
         if cfg.get("extract") == "signature":
-            return signature(found), texts, {}
+            return signature_without_pin(img, found, self.engine.read), texts, {}
         if cfg.get("extract") == "laser":
             return mininglaser.laser_name(texts), texts, {}
         if cfg.get("extract") == "module_bonus":

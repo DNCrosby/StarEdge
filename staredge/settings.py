@@ -15,6 +15,7 @@ log = logging.getLogger(__name__)
 
 TOUCH_SIDES = ("left", "right", "off")
 CORNERS = ("top-right", "top-left", "bottom-right", "bottom-left")
+HUD_SCALES = (50, 150)          # smallest and largest "hud_scale"
 DEFAULTS = {
     "channel": "auto",          # auto: the running game's, else the last played; or LIVE, PTU...
     "game_root": "",            # the folder holding LIVE, PTU ("": found)
@@ -31,8 +32,15 @@ DEFAULTS = {
     "ocr": False,               # read the quantum drive and more off the screen
     "overlay": True,            # contract route / server panels over the game
     "overlay_corner": "top-right",
+    "hud_scale": 100,           # size of the panels over the game, % (HUD_SCALES)
+    "hud_out": 0,               # px the panels are moved out (+) or in to the middle (-)
+    "hud_up": 0,                # px they're moved up (+) or down (-)
     "hud_start": "crash",       # panels at the start: hudstate.STARTS
     "hotkeys": True,
+    "sound_touch": True,        # a click when a touch button is pressed (sound.py)
+    "sound_hotkeys": True,      # and when a hotkey is recognized
+    "sound_volume": 50,         # 0-100 %
+    "sound_file": "",           # another sound file ("": StarEdge's own click)
     "launch_script": "",        # Linux: the LUG launch script ("": its usual place)
     "launcher_exe": "",         # Windows: RSI Launcher.exe ("": its usual place)
     "address": "",              # telemetry host:port ("": from Game.log, else 127.0.0.1:2942)
@@ -66,6 +74,8 @@ def load():
             out["display"] = "window"
     if out["touch_buttons"] not in TOUCH_SIDES:
         out["touch_buttons"] = DEFAULTS["touch_buttons"]
+    out["hud_scale"] = min(HUD_SCALES[1], max(HUD_SCALES[0], out["hud_scale"]))
+    out["sound_volume"] = min(100, max(0, out["sound_volume"]))
     from .hudstate import STARTS
     if out["hud_start"] not in dict(STARTS):
         out["hud_start"] = DEFAULTS["hud_start"]
