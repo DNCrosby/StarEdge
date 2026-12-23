@@ -4,7 +4,22 @@ For Nobara, Bazzite, Fedora and other distributions, on KDE Plasma
 (Wayland or X11) or GNOME. Star Citizen runs under Wine (LUG's helper
 script, Lutris, ...).
 
-## Install
+## Install the download
+
+Unpack `StarEdge-…-linux-x64.tar.gz` anywhere, for example in `~/Apps`, then:
+
+```bash
+cd ~/Apps/StarEdge
+./StarEdge                         # run it
+./install-desktop.sh               # application menu entry
+./install-desktop.sh --autostart   # ...and start in the tray at login
+```
+
+It needs no Python. Hotkeys need access to the keyboards (below); the udev
+rules file is in the folder too. `./install-desktop.sh --remove` takes the
+menu entry out again before you delete the folder.
+
+## Install from source
 
 ```bash
 git clone <this repo> StarEdge && cd StarEdge && git checkout linux

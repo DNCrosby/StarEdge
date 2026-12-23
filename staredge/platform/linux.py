@@ -502,10 +502,12 @@ def release_bar(widget):
 
 
 def find_nerd_font():
+    from ..paths import child_env
     for q in ("Symbols Nerd Font", "JetBrainsMono Nerd Font Propo", "Nerd Font"):
         try:
             out = subprocess.run(["fc-match", "-f", "%{file}\n%{family}", q],
-                                 capture_output=True, text=True, timeout=5).stdout
+                                 capture_output=True, text=True, timeout=5,
+                                 env=child_env()).stdout
         except (OSError, subprocess.SubprocessError):
             return None
         path, _, family = out.partition("\n")
@@ -515,8 +517,9 @@ def find_nerd_font():
 
 
 def open_path(path):
+    from ..paths import child_env
     subprocess.Popen(["xdg-open", str(path)], stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, start_new_session=True)
+                     stderr=subprocess.DEVNULL, start_new_session=True, env=child_env())
 
 
 # ---- starting the game ----------------------------------------------------------------
@@ -530,7 +533,8 @@ def launch_game(settings, env_add):
     script = Path(settings.get("launch_script") or DEFAULT_SCRIPT).expanduser()
     if not script.exists():
         raise FileNotFoundError(f"launch script not found: {script} (set it in the options)")
-    env = dict(os.environ, **env_add)
+    from ..paths import child_env
+    env = child_env(**env_add)
     return subprocess.Popen(["bash", str(script)], cwd=script.parent, env=env,
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, start_new_session=True)
