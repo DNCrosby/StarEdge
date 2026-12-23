@@ -12,6 +12,7 @@ defaults:
 jobs:
   build:
     strategy:
+      fail-fast: false          # show what each build does, not just the first failure
       matrix:
         os: [windows, linux]
         variant: [minimal, ocr]

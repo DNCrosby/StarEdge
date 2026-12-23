@@ -65,7 +65,7 @@ def _https():
 def _ocr():
     from PIL import Image, ImageDraw, ImageFont
     from .ocr import Engine, signature
-    from .paths import PACKAGE_DIR
+    from .app import PACKAGE_DIR
     img = Image.new("RGB", (640, 200), (12, 20, 30))
     ImageDraw.Draw(img).text((220, 70), "21,500", fill=(220, 235, 255),
                              font=ImageFont.truetype(str(PACKAGE_DIR / "fonts" / "DejaVuSans.ttf"), 52))
