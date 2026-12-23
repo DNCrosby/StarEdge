@@ -10,6 +10,7 @@ Star Citizen telemetry on the Corsair Xeneon Edge or any monitor, with an overla
 **Install:** unpack it anywhere and start `StarEdge.exe` or `StarEdge`. Nothing else is needed, and deleting the folder removes it. See `WINDOWS.md` or `LINUX.md` inside for the game's telemetry settings and, on Linux, access to the keyboard for hotkeys.
 
 **Good to know**
+- Set Star Citizen to **borderless window**: the overlay needs it to show over the game, and in the other modes a touch on the Edge pulls the mouse out of the game.
 - The Windows build has had little testing on real Windows PCs with the game running. Please report what doesn't work.
 - The programs aren't signed, so Windows SmartScreen may warn the first time: More info > Run anyway. `SHA256SUMS.txt` has the checksums.
 - Unofficial fan app, not affiliated with the Cloud Imperium group of companies.

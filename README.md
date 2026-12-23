@@ -18,6 +18,9 @@ It's the Edge part of sc-deck (SC_StreamDeckTelemetry), with the Stream Deck
 XL's keys turned into touch buttons and into **global hotkeys** you can
 remap, with warnings when a combo steps on a Star Citizen bind.
 
+**Set Star Citizen's window mode to borderless.** Both parts need it: the HUD
+to show over the game, the Edge so that a touch doesn't pull the mouse out.
+
 *The pictures are drawn by the app itself from demo data
 (`tools/screenshots.py`); the space behind the HUD is a drawing, not the game.*
 
@@ -85,9 +88,10 @@ down or get up.
 - **Until you pick, the Edge picks:** the ship's job seated (MINING in a
   Prospector, MOLE, Golem…, SALVAGE in a Vulture, Reclaimer, Fortune, else
   FLIGHT), the market on foot. Each side keeps its own pick.
-- **Touch buttons** go on the left or right, or away (Options). A touch moves
-  the mouse pointer to that screen, which may take it off the game; if that's
-  a problem, give the pages hotkeys in the Hotkeys tab.
+- **Touch buttons** go on the left or right, or away (Options). Set
+  Star Citizen to **borderless window**: in the other modes a touch pulls the
+  mouse out of the game. If you can't, give the pages hotkeys in the Hotkeys
+  tab.
 - **On / off** at any time with **Turn off** on the Status tab or in the tray
   menu, remembered for next time. Off leaves only the HUD and the hotkeys.
 - **Where:** the Xeneon Edge when it's connected, or a **bar on any
