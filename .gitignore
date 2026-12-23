@@ -6,3 +6,4 @@ dist/
 *.spec.bak
 # fonts fetched by the Windows build (DejaVu): not kept in git
 staredge/fonts/
+.venv-build/

@@ -540,7 +540,8 @@ def launch_game(settings, env_add):
     exe = _launcher(settings)
     if not exe.exists():
         raise FileNotFoundError(f"RSI Launcher not found: {exe} (set it in the options)")
-    env = dict(os.environ, **env_add)
+    from ..paths import child_env
+    env = child_env(**env_add)
     flags = getattr(subprocess, "DETACHED_PROCESS", 0x8) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
     return subprocess.Popen([str(exe)], cwd=str(exe.parent), env=env, creationflags=flags,
                             close_fds=True)

@@ -1,22 +1,29 @@
 # StarEdge on Windows 11
 
-Also works on Windows 10. Needs Python 3.11 or later to build or run from
-source; the built app needs nothing installed.
+Also works on Windows 10.
+
+## Install
+
+Download `StarEdge-…-windows-x64.zip` from the
+[releases](https://github.com/DNCrosby/StarEdge/releases) (`-ocr` for the scan
+signature panel), unpack it anywhere and start `StarEdge.exe`. Nothing else
+is needed, Python included. It isn't signed, so SmartScreen may warn the first
+time: *More info* > *Run anyway*.
 
 ## Build
 
-In PowerShell, from the repository (branch `windows11`):
+Needs Python 3.11 or later. In PowerShell, from the repository (branch
+`windows11`):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\windows\build.ps1
+powershell -ExecutionPolicy Bypass -File tools\windows\build.ps1        # -Ocr: with OCR
 ```
 
-It makes `.venv`, installs the requirements and PyInstaller, fetches the
-DejaVu fonts the Edge is drawn in (Windows doesn't have them; they go in
-`staredge\fonts`, not in git), and builds **`dist\StarEdge\StarEdge.exe`**.
-Copy the `dist\StarEdge` folder anywhere and pin the exe to Start. OCR
-(optional) is left out of the build; to use it, run from source with
-`requirements-ocr.txt` installed.
+It makes `.venv-build`, installs what's needed, fetches the DejaVu fonts the
+Edge is drawn in (Windows doesn't have them; they go in `staredge\fonts`, not
+in git), builds and tests **`dist\StarEdge\StarEdge.exe`**, and zips it.
+`python tools\windows\check_backend.py` tries hotkeys, screen capture and the
+overlay's window on this PC.
 
 Run from source instead: `py -3 -m venv .venv`,
 `.venv\Scripts\pip install -r requirements-windows.txt`, then `staredge.bat`
@@ -97,9 +104,8 @@ lose focus: the hotkeys exist so you don't have to.
 
 ## Not checked yet
 
-This branch was written and checked on Linux (the shared code runs there;
-`windows.py` compiles); it hasn't run on Windows yet. Most likely to need a
-fix on a real Windows 11 PC:
+This branch was written on Linux and tried under Wine, not yet on a Windows PC
+with the game running. Most likely to need a fix there:
 
 - the overlay's and AppBar's placement under display scaling (125 % / 150 %);
 - `RegisterHotKey` while Star Citizen has focus (expected to work: it isn't
