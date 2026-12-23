@@ -12,6 +12,7 @@
 """
 import logging
 import os
+import re
 import select
 import shutil
 import subprocess
@@ -208,7 +209,7 @@ class HotkeyListener:
                 continue
             except OSError:
                 continue
-            if _is_keyboard(d):
+            if d.name != TYPIST and _is_keyboard(d):
                 self._devs[p] = d
                 self._held[p] = set()
                 log.info("hotkeys: reading %s (%s)", d.name, p)
@@ -290,6 +291,57 @@ class HotkeyListener:
                 self.on_combo(combo)
             except Exception:
                 log.exception("hotkey %s", combo)
+
+
+TYPIST = "StarEdge keyboard"
+
+
+class Typist:
+    """Types into the window that has the keyboard, through a virtual one
+    (/dev/uinput). Only players.py uses it. US key positions, as the game's."""
+    HOLD_S, GAP_S = 0.02, 0.015
+
+    def __init__(self):
+        from evdev import UInput, ecodes
+        self.e = ecodes
+        try:
+            self.ui = UInput({ecodes.EV_KEY: list(range(1, 128))}, name=TYPIST)
+        except Exception as e:
+            raise RuntimeError(f"no access to /dev/uinput (see docs/LINUX.md): {e}") from e
+        time.sleep(0.8)                      # until the desktop has noticed the new keyboard
+
+    def mods_held(self):
+        """Ctrl, Alt, Shift or Meta is down on a real keyboard."""
+        import evdev
+        _, mods = _evdev_names()
+        for p in sorted(Path("/dev/input").glob("event*")):
+            try:
+                d = evdev.InputDevice(str(p))
+            except OSError:
+                continue
+            try:
+                if d.name != TYPIST and set(d.active_keys()) & set(mods):
+                    return True
+            except OSError:
+                pass
+            finally:
+                d.close()
+        return False
+
+    def key(self, name, shift=False):
+        codes = [self.e.KEY_LEFTSHIFT] * shift + [self.e.ecodes["KEY_" + name.upper()]]
+        for c in codes:
+            self.ui.write(self.e.EV_KEY, c, 1)
+            self.ui.syn()
+            time.sleep(self.HOLD_S)
+        for c in reversed(codes):
+            self.ui.write(self.e.EV_KEY, c, 0)
+            self.ui.syn()
+            time.sleep(self.GAP_S)
+
+    def text(self, s):
+        for ch in s:
+            self.key({"_": "minus", " ": "space"}.get(ch, ch), shift=ch == "_")
 
 
 def combo_from_qt(event):
@@ -540,6 +592,229 @@ def launch_game(settings, env_add):
                             stderr=subprocess.DEVNULL, start_new_session=True)
 
 
+# ---- touches and the game's focus -------------------------------------------------
+# Wayland has no way for a window to say it doesn't want focus, so the desktop
+# takes the game's focus away when you touch the Edge. KDE can be told not to,
+# with a window rule. (An X11 window outside its control keeps the focus where
+# it is too, but there a touch moves the game's mouse pointer.)
+RULE = "staredge-edge"
+RULE_KEYS = (("Description", "StarEdge: touching the Edge leaves the game focused"),
+             ("title", "StarEdge: Xeneon Edge"), ("titlematch", "1"),       # exactly
+             ("acceptfocus", "false"), ("acceptfocusrule", "2"))            # force
+
+
+def _run(*cmd):
+    from ..paths import child_env
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=5, check=True,
+                          env=child_env()).stdout.strip()
+
+
+def _rule_read(group, key):
+    return _run("kreadconfig6", "--file", "kwinrulesrc", "--group", group, "--key", key)
+
+
+def _wayland():
+    """The Edge's window is a Wayland one (not on XWayland: app_qpa)."""
+    return bool(os.environ.get("WAYLAND_DISPLAY")) and os.environ.get("QT_QPA_PLATFORM") != "xcb"
+
+
+def _kde_wayland():
+    return bool(_wayland()
+                and "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper()
+                and shutil.which("kwriteconfig6") and shutil.which("kreadconfig6"))
+
+
+def touch_rule():
+    """Whether KDE's rule for the Edge's window is there."""
+    try:
+        listed = f"{_rule_read('General', 'Order')},{_rule_read('General', 'rules')}".split(",")
+        return RULE in listed and all(_rule_read(RULE, k) == v for k, v in RULE_KEYS)
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _write_rule(rule, keys):
+    """Add a window rule next to yours and have KDE read it."""
+    conf = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "kwinrulesrc"
+    was = conf.with_name("kwinrulesrc.before-staredge")
+    if conf.exists() and not was.exists():
+        shutil.copy2(conf, was)
+    for key, value in keys:
+        _run("kwriteconfig6", "--file", "kwinrulesrc", "--group", rule, "--key", key, value)
+    order = _rule_read("General", "Order")
+    names = [n for n in (order or _rule_read("General", "rules")).split(",") if n]
+    if rule not in names:
+        names.append(rule)
+    if order:
+        _run("kwriteconfig6", "--file", "kwinrulesrc", "--group", "General", "--key", "Order",
+             ",".join(names))
+    else:                       # older Plasma's list; newer ones take it over
+        for key, value in (("rules", ",".join(names)), ("count", str(len(names)))):
+            _run("kwriteconfig6", "--file", "kwinrulesrc", "--group", "General", "--key", key, value)
+    _run("dbus-send", "--session", "--print-reply", "--dest=org.kde.KWin", "/KWin",
+         "org.kde.KWin.reconfigure")
+
+
+def add_touch_rule():
+    """For the open window too."""
+    _write_rule(RULE, RULE_KEYS)
+    log.info("touch: added a KDE window rule: touching the Edge leaves the game focused")
+    return ("Touching the Edge now leaves the game focused.\n\nThis is a KDE window rule: remove it "
+            "in System Settings > Window Management > Window Rules.")
+
+
+def _place_rule(title):
+    return "staredge-place-" + re.sub(r"\W+", "-", title.lower())
+
+
+def _kde_places():
+    return bool(_kde_touch() and shutil.which("kwriteconfig6") and shutil.which("kreadconfig6"))
+
+
+def _window_rect(title):
+    """(x, y, width, height) of our window called title, from KWin, or None."""
+    dbus = ("dbus-send", "--session", "--print-reply", "--dest=org.kde.KWin")
+    found = _run(*dbus, "/WindowsRunner", "org.kde.krunner1.Match", f"string:{title}")
+    for m in re.finditer(r'string "0_(\{[0-9a-f-]+\})"\s+string "' + re.escape(title) + '"', found):
+        info = dict(re.findall(r'string "(\w+)"\s+variant\s+(?:\w+ )?(\S+)',
+                               _run(*dbus, "/KWin", "org.kde.KWin.getWindowInfo", f"string:{m[1]}")))
+        if info.get("resourceClass", "").strip('"').lower() == "staredge":
+            return tuple(round(float(info[k])) for k in ("x", "y", "width", "height"))
+    return None
+
+
+def save_window(title):
+    """Put where the window is into its rule. KDE does so itself while it
+    runs, but keeps that in memory only."""
+    if not _kde_places():
+        return
+    rect, rule = _window_rect(title), _place_rule(title)
+    if rect is None or _rule_read(rule, "positionrule") != "4":
+        return
+    for key, value in (("position", f"{rect[0]},{rect[1]}"), ("size", f"{rect[2]},{rect[3]}")):
+        if _rule_read(rule, key) != value:
+            _run("kwriteconfig6", "--file", "kwinrulesrc", "--group", rule, "--key", key, value)
+
+
+def remember_window(title, size, at, edge):
+    """On Wayland only the desktop knows where a window is: KDE keeps it with a
+    window rule (its "Remember"). `at`: where it goes the first time, and when
+    it was last on the Edge (`edge`)."""
+    if not _kde_places():
+        return
+    rule = _place_rule(title)
+    if _rule_read(rule, "title") == title:
+        try:
+            x, y = (int(float(v)) for v in _rule_read(rule, "position").split(","))
+            w, h = (int(float(v)) for v in _rule_read(rule, "size").split(","))
+        except ValueError:
+            return                  # changed by hand: yours
+        if edge is None or not edge.contains(x + w // 2, y + h // 2):
+            return
+    _write_rule(rule, (("Description", f"{title}: remember where the window was"),
+                       ("title", title), ("titlematch", "1"),               # exactly
+                       ("wmclass", "staredge"), ("wmclassmatch", "2"),      # contains
+                       ("position", f"{at[0]},{at[1]}"), ("positionrule", "4"),     # remember
+                       ("size", f"{size.width()},{size.height()}"), ("sizerule", "4")))
+    time.sleep(0.4)                 # KDE reads its rules 0.2 s later; then show the window
+
+
+# KDE pairs a touch panel with the screen of the same physical size. The Edge's
+# reports another size than its screen, so KDE takes the first screen: touches
+# on the Edge land on another monitor until it's told which one they're for.
+TOUCH_PANEL = ("27c0", "0859")       # USB id of the Edge's touch panel
+
+
+def _panel_property(dev, name, value=None):
+    """Read (or set, to a string) a property of a KWin input device."""
+    head = ("dbus-send", "--session", "--print-reply=literal", "--dest=org.kde.KWin",
+            f"/org/kde/KWin/InputDevice/{dev}")
+    of = ("string:org.kde.KWin.InputDevice", f"string:{name}")
+    if value is not None:
+        return _run(*head, "org.freedesktop.DBus.Properties.Set", *of, f"variant:string:{value}")
+    out = _run(*head, "org.freedesktop.DBus.Properties.Get", *of).split(None, 1)
+    return out[1].strip() if len(out) > 1 else ""       # 'variant       DP-5'
+
+
+def _touch_panels():
+    """KWin's names (event25) for the Edge's touch panel."""
+    out = []
+    for d in sorted(Path("/sys/class/input").glob("event*")):
+        try:
+            usb = tuple((d / "device/id" / k).read_text().strip() for k in ("vendor", "product"))
+            if usb == TOUCH_PANEL and _panel_property(d.name, "touch").endswith("true"):
+                out.append(d.name)
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return out
+
+
+def _edge_output():
+    """The Edge's screen (DP-5), or None."""
+    from PySide6.QtGui import QGuiApplication
+    from ..bar import find_edge
+    app = QGuiApplication.instance()
+    screen = find_edge(app) if app else None
+    return screen.name() if screen else None
+
+
+def touch_screen():
+    """Whether the Edge's touches go to the Edge; None without an Edge."""
+    edge, panels = _edge_output(), _touch_panels()
+    if not edge or not panels:
+        return None
+    try:
+        return all(_panel_property(d, "outputName") == edge for d in panels)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def set_touch_screen():
+    edge = _edge_output()
+    for d in _touch_panels():
+        _panel_property(d, "outputName", edge)
+    if not touch_screen():
+        raise RuntimeError("KDE didn't take it: pick the Edge in System Settings > Touchscreen")
+    log.info("touch: told KDE the Edge's touch panel belongs to %s", edge)
+    return (f"Touches on the Edge now go to the Edge ({edge}).\n\nChange it in System Settings > "
+            "Touchscreen.")
+
+
+def _kde_touch():
+    """KWin has the touch panel, whichever way our own window is shown."""
+    return bool(os.environ.get("WAYLAND_DISPLAY") and shutil.which("dbus-send")
+                and "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper())
+
+
+def claim_touch():
+    """At start: touches on the Edge belong to the Edge, wherever StarEdge is
+    shown. Only when no screen was set for its panel; one you set is kept."""
+    if not _kde_touch() or not _edge_output():
+        return
+    try:
+        if any(not _panel_property(d, "outputName") for d in _touch_panels()):
+            set_touch_screen()
+    except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+        log.warning("touch: can't tell KDE which screen the Edge's panel is: %s", e)
+
+
+def fix_touch():
+    """Both KDE settings the Edge's touches need, whichever are missing."""
+    done = []
+    if _kde_touch() and touch_screen() is False:
+        done.append(set_touch_screen())
+    if _kde_wayland() and not touch_rule():
+        done.append(add_touch_rule())
+    return "\n\n".join(done) or "Touch is set up already."
+
+
+def setup_actions():
+    """[(button label, fn)] for the control window's Status tab."""
+    if (_kde_touch() and touch_screen() is False) or (_kde_wayland() and not touch_rule()):
+        return [("Set up touch on the Edge", fix_touch)]
+    return []
+
+
 def launch_notes(settings):
     script = Path(settings.get("launch_script") or DEFAULT_SCRIPT).expanduser()
     return [f"Launch Star Citizen runs {script} (LUG) with the telemetry settings added. "
@@ -559,6 +834,18 @@ def setup_checks(settings):
     x11 = bool(os.environ.get("DISPLAY"))
     out.append((x11, "X11 / XWayland available for the overlay" if x11
                 else "no X11 display: the overlay can't follow the game window"))
+    if _kde_touch():
+        ok = touch_screen()
+        if ok is not None:
+            out.append((ok, "touches on the Edge go to the Edge" if ok else
+                        "touches on the Edge go to another monitor (the button below fixes it)"))
+    if _kde_wayland():
+        ok = touch_rule()
+        out.append((ok, "touching the Edge leaves the game focused" if ok else
+                    "touching the Edge takes the focus from the game (the button below fixes it)"))
+    elif _wayland():
+        out.append((False, "touching the Edge may take the focus from the game on this desktop: "
+                           "give the pages hotkeys instead"))
     try:
         import Xlib  # noqa: F401
     except ImportError:

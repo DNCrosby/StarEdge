@@ -66,6 +66,10 @@ Either way any program you run can read your keystrokes, so only do it on
 your own PC. (Nobara already gives the logged-in user access to some input
 devices; check the Status tab before changing anything.)
 
+The player-count refresh types `r_displayinfo` into the game's console through
+a virtual keyboard, which needs `/dev/uinput`; the udev rule above gives access
+to that too (on many desktops, Steam's rules already do).
+
 Hotkeys follow key positions: evdev reports physical keys, named as on a US
 keyboard.
 
@@ -100,7 +104,10 @@ To start it another way, put the two `export` lines in the launch script.
 On Linux the Edge is an ordinary monitor (iCUE widgets don't run). StarEdge
 finds it by its model name (`XENEON EDGE`), else by its 2560×720 size, or use
 the screen picked under Options. The window never takes keyboard focus, even
-when touched.
+when touched; on KDE Plasma (Wayland) that needs a window rule, which the button
+**Set up touch on the Edge** on the Status tab adds. StarEdge also tells KDE
+which screen the touch panel belongs to when it starts, if none is set: touches
+can land on another monitor otherwise (System Settings > Touchscreen).
 
 ## A bar on another monitor
 
