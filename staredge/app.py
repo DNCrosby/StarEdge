@@ -122,7 +122,7 @@ def effective(args):
     if args.address:
         s["address"] = args.address
     if args.display:
-        s["display"] = args.display
+        s["display"], s["edge_on"] = args.display, True      # asked for: on, this run
     if args.rotation:
         s["bar_rotation"] = args.rotation
     if args.dock:
@@ -164,7 +164,7 @@ class App:
         self.settings = s = effective(args)
         paths.set_game_root(s["game_root"] or None)
         self.channel = paths.AutoChannel(s["channel"])
-        self.edge = self.uex = None
+        self.edge = self.uex = self.catalog = self.items = None
         self.overlay_proc = None
         self.edge_note = ""
         log.info("StarEdge starting on %s (game folder %s, channel %s)", plat.NAME,
@@ -244,20 +244,49 @@ class App:
         window, or nowhere (bar.py); the overlay and hotkeys work either way."""
         s = self.settings
         from . import bar
+        if not s["edge_on"]:
+            self.edge_note = "switched off: the overlay and hotkeys only"
+            log.info("edge: %s", self.edge_note)
+            return
         placement, windowed, self.edge_note = bar.resolve(self.qapp, s)
         log.info("edge: %s", self.edge_note)
         if placement is None and not windowed:
             return
         from . import edge as edgemod
-        catalog = None
         uex = self._uex()
-        if uex is not None:
+        if uex is not None and self.catalog is None:
             from .fleet import Catalog
-            catalog = Catalog(fetch=s["download"])
-        from .items import Items
-        self.edge = edgemod.EdgeWindow(self.state, placement, uex, catalog,
-                                       Items(enabled=s["download"]), windowed=bool(windowed),
+            self.catalog = Catalog(fetch=s["download"])
+        if self.items is None:
+            from .items import Items
+            self.items = Items(enabled=s["download"])
+        self.edge = edgemod.EdgeWindow(self.state, placement, uex, self.catalog, self.items,
+                                       windowed=bool(windowed), rail=s["touch_buttons"],
                                        screen=self.qapp.primaryScreen())
+
+    def _close_edge(self):
+        if self.edge is None:
+            return
+        import shiboken6
+        from . import edgectl
+        self.edge.close()                # gives a docked bar's strip back
+        shiboken6.delete(self.edge)
+        self.edge = None
+        edgectl.active, edgectl.market = False, None
+
+    def set_edge(self, on):
+        """The Edge display on or off, at once and for next time; off leaves
+        the overlay and the hotkeys. True when it's showing afterwards."""
+        self.settings["edge_on"] = on
+        saved = settings_mod.load()
+        saved["edge_on"] = on
+        try:
+            settings_mod.save(saved)
+        except OSError as e:
+            log.warning("settings: can't save: %s", e)
+        self._close_edge()
+        self._start_edge()
+        return self.edge is not None
 
     # -- the overlay --
     def _start_overlay(self):
@@ -325,10 +354,7 @@ class App:
         log.info("StarEdge stopping")
         self.timer.stop()
         if self.edge is not None:        # first: it's what you see
-            import shiboken6
-            self.edge.close()            # gives a docked bar's strip back
-            shiboken6.delete(self.edge)
-            self.edge = None
+            self._close_edge()
         try:
             self.dispatcher.stop()
         except Exception:
