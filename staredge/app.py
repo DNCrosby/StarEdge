@@ -164,7 +164,7 @@ class App:
         self.settings = s = effective(args)
         paths.set_game_root(s["game_root"] or None)
         self.channel = paths.AutoChannel(s["channel"])
-        self.edge = None
+        self.edge = self.uex = None
         self.overlay_proc = None
         self.edge_note = ""
         log.info("StarEdge starting on %s (game folder %s, channel %s)", plat.NAME,
@@ -179,6 +179,7 @@ class App:
         self._start_data()
         self._start_edge()
         self._start_overlay()
+        self._start_scan()
         self._start_hotkeys()
 
         self.timer = QTimer()
@@ -195,11 +196,11 @@ class App:
             from .gamelog import LogExtras, LogFollower
             self.extras = LogExtras(lookup_cargo=s["download"])
             LogFollower(lambda: game_log(self.channel()), self.extras).start()
-        screen = None
+        screen = self.screen = None
         if s["ocr"] and not self.args.demo:
             try:
                 from .ocr import ScreenExtras
-                screen = ScreenExtras()
+                screen = self.screen = ScreenExtras()
             except ImportError as e:
                 log.warning("ocr: not installed (%s); see requirements-ocr.txt", e)
         jumps = None
@@ -230,6 +231,13 @@ class App:
                                         s["address"] or None, None)
         self.feed.start()
 
+    def _uex(self):
+        """The UEX prices the Edge and the scan panel share, or None (off)."""
+        if self.uex is None and self.settings["uex"]:
+            from .uex import UexTrade
+            self.uex = UexTrade()
+        return self.uex
+
     # -- the Edge --
     def _start_edge(self):
         """The Edge's pages: on the Edge, as a bar on another monitor, in a
@@ -241,11 +249,10 @@ class App:
         if placement is None and not windowed:
             return
         from . import edge as edgemod
-        uex = catalog = None
-        if s["uex"]:
+        catalog = None
+        uex = self._uex()
+        if uex is not None:
             from .fleet import Catalog
-            from .uex import UexTrade
-            uex = UexTrade()
             catalog = Catalog(fetch=s["download"])
         from .items import Items
         self.edge = edgemod.EdgeWindow(self.state, placement, uex, catalog,
@@ -275,6 +282,14 @@ class App:
             log.info("overlay: started (PID %d, %s)", self.overlay_proc.pid, s["overlay_corner"])
         except OSError as e:
             log.warning("overlay: can't start: %s", e)
+
+    def _start_scan(self):
+        """What a scan signature is, on the overlay: read by OCR."""
+        if self.overlay_proc is None or self.screen is None:
+            return
+        from . import scanhud
+        scanhud.Feeder(self.state, self._uex()).start()
+        scanhud.enabled = True
 
     def overlay_state(self):
         if not self.settings["overlay"]:
@@ -308,6 +323,12 @@ class App:
             return
         self._down = True
         log.info("StarEdge stopping")
+        self.timer.stop()
+        if self.edge is not None:        # first: it's what you see
+            import shiboken6
+            self.edge.close()            # gives a docked bar's strip back
+            shiboken6.delete(self.edge)
+            self.edge = None
         try:
             self.dispatcher.stop()
         except Exception:
@@ -320,8 +341,6 @@ class App:
                 self.overlay_proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 self.overlay_proc.kill()
-        if self.edge is not None:
-            self.edge.close()
 
     def restart(self):
         """Start again with the saved settings (same flags)."""
@@ -379,3 +398,5 @@ def main(argv=None):
         return qapp.exec()
     finally:
         app.shutdown()
+        if win.tray is not None:
+            win.tray.hide()              # else Windows keeps the icon until hovered

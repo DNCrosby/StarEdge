@@ -22,6 +22,10 @@ frame times, VRAM), shows while its hotkey has it on; StarEdge writes its
 data to a file (serverhud.py), which also carries the hotkeys' route, swap
 and objectives settings.
 
+A third, what the scan signature you aim at is (ore or salvage, how many,
+what it sells for) and the last few seen, shows in scan, mining and salvage
+mode, also from a file StarEdge writes (scanhud.py).
+
 Reads Game.log on its own (contracts, objectives, location, armistice). The
 window has no frame, stays above the game, and mouse clicks go through it
 (on Linux an X11 override-redirect window, on Windows a topmost layered
@@ -39,7 +43,7 @@ from .contractinfo import clean_title
 from .gamelog import LogExtras, LogFollower
 from .paths import AutoChannel, game_log
 from .plan import money
-from . import serverhud
+from . import scanhud, serverhud
 
 CORNERS = ("top-right", "top-left", "bottom-right", "bottom-left")
 APP_GONE_S = 20
@@ -638,6 +642,107 @@ class ServerPainter(Painter):
         return y + pad - 6 * k
 
 
+SCAN_WIDTH = 340
+PURPLE = (188, 140, 255)
+TIERS = {"Legendary": ORANGE, "Epic": PURPLE, "Rare": BLUE, "Uncommon": GREEN,
+         "Common": MUTED, "Salvage": AMBER, "Ground": GREEN}
+
+
+class ScanPainter(Painter):
+    """What the scan signature in your sights is (scanhud.py's file): the
+    likeliest match big, other things it could be under it, then the last few
+    signatures seen with what they sell for."""
+
+    def paint(self, p, m, width):
+        k = self.k
+        pad = 14 * k
+        x0, x1 = pad, width - pad
+        inner = x1 - x0
+        p.setRenderHint(self.q["QPainter"].Antialiasing, True)
+        p.setRenderHint(self.q["QPainter"].TextAntialiasing, True)
+        now = m.get("now")
+        best = now["matches"][0] if now and now["matches"] else None
+        rgb = TIERS.get(best["tier"], BLUE) if best else BLUE
+        self.rrect(p, 0.5, 0.5, width - 1, self._height - 1, 10,
+                   fill=self.color(BG, 255 * self.opacity), line=self.color(rgb, 110))
+        self.rrect(p, 1, 1, width - 2, 34 * k, 9, fill=self.color(BLUE, 34))
+        y = pad - 2 * k
+        self.icon(p, x0, y - 1 * k, "radar", 11, BLUE)
+        self.text(p, x0 + 18 * k, y + 1 * k, "SCAN", 8.5, BLUE, bold=True, spacing=1.2)
+        if m.get("system"):
+            self.text(p, x1, y + 1 * k, f"prices: {m['system']}", 8.0, MUTED, right=True)
+        y += 30 * k
+
+        if now is None:
+            self.text(p, x0, y, "aim at a signal in scan mode", 8.5, MUTED)
+            y += 18 * k
+        else:
+            y = self.current(p, m, now, best, rgb, x0, x1, y)
+
+        seen = m.get("seen") or []
+        if seen:
+            y += 3 * k
+            self.line(p, x0, y, x1, y, GREY, a=90)
+            y += 7 * k
+            self.text(p, x0, y, "SEEN", 7.5, MUTED, bold=True, spacing=1.0)
+            y += 15 * k
+            for e in seen:
+                b = e["matches"][0]
+                pay = money(b["price"]) if b.get("price") else ""
+                pw = self.text(p, x1, y, pay, 8.6, GREEN, bold=True, right=True) if pay else 0
+                self.text(p, x0, y, f"{e['sig']:,}", 8.6, MUTED)
+                more = " ?" if len({o["kind"] for o in e["matches"]}) > 1 else ""
+                self.text(p, x0 + 52 * k, y,
+                          self.elide(f"{b['n']} × {b['name']}{more}", 8.6,
+                                     inner - 52 * k - pw - 8 * k, True),
+                          8.6, TIERS.get(b["tier"], TEXT), bold=True)
+                y += 16 * k
+        return y + pad - 6 * k
+
+    def current(self, p, m, now, best, rgb, x0, x1, y):
+        """The signature in your sights; returns the new y."""
+        k = self.k
+        inner = x1 - x0
+        sw = self.text(p, x1, y + 3 * k, f"{now['sig']:,}", 12, TEXT, bold=True, right=True)
+        if best is None:
+            self.text(p, x0, y + 4 * k, "no known match", 10.5, MUTED, bold=True)
+            return y + 26 * k
+        name = f"{best['n']} × {best['name']}"
+        size = 15 if self.width_of(name, 15, True) <= inner - sw - 10 * k else 11
+        self.text(p, x0, y + (0 if size == 15 else 3) * k,
+                  self.elide(name, size, inner - sw - 10 * k, True), size, rgb, bold=True)
+        y += 27 * k
+        x = x0 + self.pill(p, x0, y, best["tier"].upper(), rgb) + 8 * k
+        if best["also"]:
+            self.text(p, x, y + 2.5 * k, self.elide(f"with {best['also']}", 8.0, x1 - x), 8.0, MUTED)
+        y += 25 * k
+        if best["kind"] == "ore" and m.get("prices"):
+            if best.get("price"):
+                w = self.text(p, x0, y, f"{money(best['price'])} / SCU", 9.5, GREEN, bold=True)
+                where = f"refined · {best['where']}"
+                self.text(p, x1, y + 1 * k, self.elide(where, 8.0, inner - w - 10 * k), 8.0,
+                          MUTED, right=True)
+            else:
+                self.text(p, x0, y, "no price known" + (f" in {m['system']}" if m.get("system")
+                                                         else ": system unknown"), 8.0, MUTED)
+            y += 18 * k
+        if best["kind"] == "salvage":
+            for g in m.get("salvage") or []:
+                w = self.text(p, x0, y, g["code"], 8.6, TEXT, bold=True)
+                w = 46 * k + self.text(p, x0 + 46 * k, y, money(g["price"]), 8.6, GREEN, bold=True)
+                self.text(p, x1, y, self.elide(g["where"], 8.0, inner - w - 10 * k), 8.0, MUTED,
+                          right=True)
+                y += 16 * k
+        others = now["matches"][1:]
+        if others:
+            for line in self.wrap("or " + ", ".join(f"{o['n']} × {o['name']}" for o in others),
+                                  8.0, inner):
+                self.text(p, x0, y, line, 8.0, MUTED)
+                y += 14 * k
+            y += 2 * k
+        return y
+
+
 def _amount(j):
     if j.scu is None:
         return j.cargo or ""
@@ -781,10 +886,12 @@ def main(argv=None):
 
     panel = Panel()
     server = Panel(ServerPainter, SERVER_WIDTH)
+    scan = Panel(ScanPainter, SCAN_WIDTH)
     game = GameWindow()
     last = {"sig": None}
 
-    def place(win, rect, corner):
+    def place(win, rect, corner, beyond=0):
+        """beyond: px further in from the corner (past another panel there)."""
         if rect is None:
             scr = app.primaryScreen().geometry()
             rect = (scr.x(), scr.y(), scr.width(), scr.height())
@@ -792,13 +899,14 @@ def main(argv=None):
         left = corner.endswith("left")
         top = corner.startswith("top")
         place_window(win, x + (MARGIN if left else w - win.width() - MARGIN),
-                     y + (MARGIN * 4 if top else h - win.height() - MARGIN))
+                     y + (MARGIN * 4 + beyond if top else h - win.height() - MARGIN - beyond))
 
     def hidden():
         """Every panel off for a moment (serverhud.hide_all)."""
         if serverhud.controls().get("hide"):
             panel.hide()
             server.hide()
+            scan.hide()
             last["sig"] = None
             return True
         return False
@@ -861,12 +969,37 @@ def main(argv=None):
                 server.show()
             server.raise_()
 
+    def scan_tick():
+        """The scan panel: on the route panel's side, past it when it's up."""
+        if hidden():
+            return
+        data = scanhud.read()
+        rect = window_rect(game) if data is not None else None
+        if data is None or not (rect or args.always):
+            scan.hide()
+            return
+        if data != scan.model:
+            scan.set_model(data)
+        corner = _across(args.corner) if serverhud.controls()["swap"] else args.corner
+        used = panel.height() + MARGIN // 2 if panel.isVisible() else 0
+        room = rect[3] if rect else app.primaryScreen().geometry().height()
+        if used and used + scan.height() + MARGIN * 5 > room:      # no room past it: the
+            v, side = corner.split("-")                           # other corner, that height
+            corner, used = f"{'bottom' if v == 'top' else 'top'}-" + _across(corner).split("-")[1], 0
+        place(scan, rect, corner, used)
+        if not scan.isVisible():
+            scan.show()
+        scan.raise_()
+
     timer = QTimer()
     timer.timeout.connect(tick)
     timer.start(1000)
     quick = QTimer()                      # hide fast, put back on the next tick
     quick.timeout.connect(hidden)
     quick.start(200)
+    scanning = QTimer()
+    scanning.timeout.connect(scan_tick)
+    scanning.start(300)
     tick()
     signal.signal(signal.SIGINT, lambda *_: app.quit())
     signal.signal(signal.SIGTERM, lambda *_: app.quit())

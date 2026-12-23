@@ -71,6 +71,8 @@ WHEN = {
     "foot": lambda s: s.live and not s.seated,
     # the mining head on (5.0 operator mode), seated
     "mining": lambda s: s.in_vehicle and s.seated and s.operator_mode == "MINING",
+    # scan mode (5.0 operator mode), seated
+    "scan": lambda s: s.in_vehicle and s.seated and s.operator_mode == "SCANNING",
     "always": lambda s: s.live,
 }
 
@@ -288,6 +290,21 @@ def fields(texts, spec):
                     out[key] = v
                     break
     return out
+
+
+_SIGNATURE = re.compile(r"\D{0,2}([1-9]\d{0,2}[,.]\d{3}|[1-9]\d{3,5})")
+
+
+def signature(found):
+    """The scan signature ('21,500' -> 21500) in OCR `found`: a bare number of
+    four digits or more (its pin icon may read as a letter), the one nearest
+    the middle across; None without one."""
+    hits = []
+    for text, _score, (x0, _y0, x1, _y1) in found:
+        m = _SIGNATURE.fullmatch(text.strip().replace(" ", ""))
+        if m:
+            hits.append((abs((x0 + x1) / 2 - 0.5), int(re.sub(r"[,.]", "", m[1]))))
+    return min(hits)[1] if hits else None
 
 
 # ---- distances and markers ------------------------------------------------------
@@ -518,6 +535,8 @@ class ScreenReader(threading.Thread):
             return self._read_target(cfg, found, texts)
         if cfg.get("extract") == "gauge":
             return gauge(found, cfg.get("label", "")), texts, {}
+        if cfg.get("extract") == "signature":
+            return signature(found), texts, {}
         if cfg.get("extract") == "fields":
             got = fields(texts, cfg.get("fields", {}))
             return (len(got) or None), texts, got
