@@ -32,6 +32,8 @@ shown = False            # the server panel is on (the HUD page's SERVER key)
 route_shown = False      # the contract route panel is on (ROUTE key)
 swapped = False          # route and server panels on each other's side (SWAP key)
 corner = "top-right"     # the route panel's corner (the overlay option)
+scale = 100              # size of the panels, % (the hud_scale option)
+moved = [0, 0]           # px the panels are moved: out (+) / in (-), up (+) / down (-)
 focus = None             # mission id whose objectives the route panel shows (None: all)
 players = None           # {"shard", "server", "at", "on"}: the counts last read off the screen (players.py)
 hidden = False           # every panel off for a moment
@@ -60,6 +62,8 @@ _hist = {k: deque(maxlen=HISTORY_S) for k in GRAPHED}
 _hitch_log = deque(maxlen=HISTORY_S)     # (time, hitch count) to count the last minute
 _now = {}
 _last_sample = 0.0
+_online_at = 0.0         # when the game last had a server
+GONE_S = 30              # off a server this long: its player counts go
 _last_write = 0.0
 
 
@@ -79,7 +83,7 @@ def _value(s, path):
 
 def sample(s, now=None):
     """Take one sample (at most once a second) and write the file if shown."""
-    global _last_sample, _now, players
+    global _last_sample, _now, _online_at, players
     now = time.time() if now is None else now
     if now - _last_sample < 1.0:
         return
@@ -97,8 +101,17 @@ def sample(s, now=None):
             players = None
     else:
         _now = {}
+    if connected():
+        _online_at = now
+    elif players and now - _online_at > GONE_S:
+        players = None
     if enabled:
         write(now)        # keeps the file fresh: the overlay trusts it only then
+
+
+def connected():
+    """The game is on a server: only then it sends a server FPS (not in the menu)."""
+    return _now.get("server_fps") is not None
 
 
 def set_players(got):
@@ -171,9 +184,9 @@ def side(server=False):
     return h
 
 
-def _players_note():
+def _players_hint():
     from . import players as reader
-    return reader.note()
+    return reader.hint()
 
 
 def write(now=None):
@@ -181,11 +194,11 @@ def write(now=None):
     global _last_write
     now = time.time() if now is None else now
     data = {"show": shown, "route": route_shown, "swap": swapped, "focus": focus,
-            "hide": hidden, "at": now}
+            "hide": hidden, "scale": scale, "moved": moved, "at": now}
     if shown:
         data.update(now=_now, hist={k: list(v) for k, v in _hist.items()},
                     hitches_1m=hitches_last_minute(now), players=players,
-                    players_note=_players_note())
+                    players_hint=_players_hint(), connected=connected())
     try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         tmp = FILE.with_suffix(".tmp")
@@ -208,7 +221,8 @@ def controls(path=FILE, now=None, route=True):
     if now - data.get("at", 0) > STALE_S:
         data = {}
     return {"route": data.get("route", route), "swap": data.get("swap", False),
-            "focus": data.get("focus"), "hide": data.get("hide", False)}
+            "focus": data.get("focus"), "hide": data.get("hide", False),
+            "scale": data.get("scale"), "moved": data.get("moved")}
 
 
 def read(path=FILE, now=None):

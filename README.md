@@ -10,7 +10,7 @@ both or just one:
 | **Where** | on your game monitor | on its own screen: a **Corsair Xeneon Edge** (2560×720 touch screen), or a bar on any other monitor |
 | **Shows** | server health, contract route, scan signatures | flight, mining, salvage, cargo market, loadout, place, vitals, the HUD's switches and your cargo ship |
 | **Controlled with** | keyboard hotkeys (right Ctrl with `;` `'` `\` `.` `8` `-` `=`), or the Edge's HUD page | touch buttons beside the page |
-| **Turn it off** | each panel with its hotkey, all of them under Options | untick **Enabled** on the control window's Status tab |
+| **Turn it off** | each panel with its hotkey, all of them under Options | untick **Enable** next to Secondary Monitor on the control window's Status tab |
 
 ![The HUD over the game on the monitor, and the Edge's pages on their own screen under it](docs/overview.png)
 
@@ -61,8 +61,10 @@ on `windows11`.
 - **Ctrl+8** swaps the panels' sides.
 - The scan panel needs OCR (optional). The signatures are community values in
   `staredge/scanhud.py`: check them after a patch. A number that isn't a known
-  rock says so; the last 30 pictures of those stay in `scan_shots` in the state
-  folder, on your PC only.
+  rock shows what it might be: two kinds of rock that add up to it, or the
+  nearest rock's number. Those are guesses, marked with a question mark. The
+  last 30 pictures of such numbers stay in `scan_shots` in the state folder, on
+  your PC only.
 - With OCR, a contract's payout, time limit and pickups are read off the
   contract page when you accept it (`contract_shots` in the state folder keeps
   the last 30). Otherwise the payout is the wiki's minimum.
@@ -72,6 +74,10 @@ on `windows11`.
   the screen and types `r_displayinfo 0`: about 2 seconds. It's the only thing
   StarEdge ever types into the game, and never by itself. If you have the
   display on already it only reads.
+- **Size:** the slider on the Status tab scales all the panels from 50% to 150%,
+  while you watch.
+- **Position:** two numbers next to it move the panels out or in (towards the
+  middle, on both sides) and up or down, to keep them off other things.
 - **Every panel starts off.** Store the ones you want on the Status tab and
   recall them there or with **Ctrl+=**. After a crash they come back as they
   were; *When StarEdge starts* changes that.
@@ -79,7 +85,7 @@ on `windows11`.
   takes and which ship of your cargo fleet would do it in one.
 - On Linux it's an X11 window, on Windows a topmost click-through window.
 
-The HUD doesn't need an Edge: with the Edge display off it's all you see.
+The HUD doesn't need an Edge: with the secondary monitor off it's all you see.
 
 ## 2. The Xeneon Edge: its own screen
 
@@ -123,7 +129,7 @@ fifth button, HUD, is always there.
   Star Citizen to **borderless window**: in the other modes a touch pulls the
   mouse out of the game. If you can't, give the pages hotkeys in the Hotkeys
   tab.
-- **On / off** at any time with the **Enabled** box on the Status tab or in the
+- **On / off** at any time with the **Enable** box next to Secondary Monitor on the Status tab or in the
   tray menu, remembered for next time. Off leaves only the HUD and the hotkeys.
 - **Where:** the Xeneon Edge when it's connected, or part of **any other
   monitor** (Options > Show it on): all, three quarters, half, a third or a
@@ -145,8 +151,8 @@ fifth button, HUD, is always there.
 
 ![Status tab](docs/status.png)
 
-What's connected, what still needs setting up, and the Edge display's
-**Enabled** box. Closing it quits StarEdge.
+What's connected, what still needs setting up, and the **Enable** box
+for the **Secondary Monitor** (the Xeneon Edge or any other). Closing it quits StarEdge.
 
 It opens where you left it, but never on the Edge (`staredge/winplace.py`). On
 KDE Plasma (Wayland) that takes a window rule, which StarEdge adds.
@@ -154,6 +160,16 @@ KDE Plasma (Wayland) that takes a window rule, which StarEdge adds.
 **Start the demo** shows everything without the game: a made-up flight on the
 Edge, and all three HUD panels on your main monitor. **Stop the demo** goes
 back.
+
+**The Sounds tab** sets the click you hear when you touch a button or StarEdge
+recognizes a hotkey: on or off for each, the volume, and your own sound file
+(WAV, MP3, OGG or FLAC) in its place.
+
+**The About tab** has the version and a button that looks on GitHub for a newer
+one; StarEdge never looks by itself. The Windows installer's version downloads
+the new installer and runs it, an unpacked download saves the new one to your
+Downloads folder, and a git checkout does a `git pull` (only when nothing is
+changed there). Downloads are checked against GitHub's SHA-256.
 
 **The Edge tab** has the Edge's pages live, to click with the mouse: what you
 pick there shows on the Edge too. It also works with the Edge off or without one.
@@ -175,7 +191,7 @@ pick there shows on the Edge too. It also works with the Edge off or without one
 | Ctrl+. | objectives: next contract (all, 1, 2, …, all) | HUD page: OBJECTIVES |
 | none | objectives: previous contract | HUD page: PREV |
 | none | cargo fleet: previous / next ship, back to the ship last flown (touch the ships on MARKET) | fleet keys |
-| none | Edge page 1 … 4, HUD (touch buttons), Edge display on / off (control window) | left column, red keys |
+| none | Edge page 1 … 4, HUD (touch buttons), Secondary monitor on / off (control window) | left column, red keys |
 
 Use the **right** Ctrl: the left one is strafe down. No bind of Star Citizen
 5.0 uses these keys, alone or with others. (Up to 0.2.0 they were Ctrl+Alt with

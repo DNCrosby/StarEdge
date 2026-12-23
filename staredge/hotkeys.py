@@ -30,7 +30,7 @@ import os
 import time
 from dataclasses import dataclass
 
-from . import keynames, scbinds
+from . import keynames, scbinds, sound
 from .commands import BY_ID, COMMANDS, defaults
 from .paths import HOTKEYS_FILE
 
@@ -220,6 +220,7 @@ class Dispatcher:
         cid = self.by_combo.get(combo)
         if cid is None:
             return
+        sound.play("hotkeys")
         self.post(lambda: self.run(cid, combo))
 
     def run(self, cid, combo=""):

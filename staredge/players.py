@@ -35,7 +35,45 @@ _typist = _can = None
 
 def note():
     """A few words for where the counts go while there are none (or None)."""
-    return "reading…" if busy else error or ("press refresh" if can_read() else "needs OCR")
+    from . import serverhud
+    if busy:
+        return "reading…"
+    if not can_read():
+        return "needs OCR"
+    if not serverhud.connected():
+        return "no server"
+    return _error() or "press to read"
+
+
+def _error():
+    """Why the last try failed, unless that's over: it's asked on a server."""
+    return None if error in ("not on a server", "game not running") else error
+
+
+OLD_S = 15 * 60                  # counts older than this: say how to read them again
+
+
+def hint():
+    """For the server panel, while on a server: how to get the counts when
+    there are none or they're old; None when there's nothing to say."""
+    from . import edgectl, hotkeys, keynames, serverhud
+    pl = serverhud.players
+    if not serverhud.connected() or (pl and time.time() - pl["at"] < OLD_S and not _error() and not busy):
+        return None
+    if not can_read():
+        return "Player counts need screen reading (OCR), which isn't installed."
+    if busy:
+        return "Reading the player counts…"
+    combo = hotkeys.load().get("hud.players")
+    ways = [keynames.display(combo)] if combo else []
+    ways.append("REFRESH on the Edge's HUD page" if edgectl.active else "the button on StarEdge's Status tab")
+    how = " or ".join(ways)
+    if _error():
+        return f"Player counts: {error}. Try again with {how}."
+    if pl:
+        return f"These player counts are old: {how} reads them again."
+    return (f"No player counts yet. Get them with {how}: it runs r_displayinfo {LEVEL} in the game's "
+            "console for a moment. They don't update by themselves, so repeat it for up-to-date numbers.")
 
 
 def can_read():
@@ -165,7 +203,8 @@ def request(app, on_done=None):
         return True
     engine = ocr.shared()
     error = ("needs OCR" if not can_read() else
-             "game not running" if not s.live else None)
+             "game not running" if not s.live else
+             "not on a server" if not serverhud.connected() else None)
     if error:
         if on_done:
             on_done(None)

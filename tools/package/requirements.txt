@@ -5,6 +5,7 @@ grpcio>=1.60
 protobuf>=5
 pillow>=10
 fonttools>=4
+miniaudio>=1.61
 evdev>=1.6; sys_platform == "linux"
 python-xlib>=0.33; sys_platform == "linux"
 pyinstaller>=6.10

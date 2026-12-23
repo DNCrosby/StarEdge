@@ -49,6 +49,7 @@ from . import scanhud, serverhud
 CORNERS = ("top-right", "top-left", "bottom-right", "bottom-left")
 APP_GONE_S = 20
 MARGIN = 24
+TOP = MARGIN * 4         # further from the top: the game's own HUD is there
 WIDTH = 380
 MAX_STOPS = 6
 MAX_CONTRACTS = 6
@@ -596,13 +597,9 @@ class ServerPainter(Painter):
                       right=True)
         y += 30 * k
 
-        if not now:
-            for line in ("no server data from the game yet:",
-                         "needs server.game.telemetry.debug.displayinfo = 1",
-                         "in the channel's user.cfg"):
-                self.text(p, x0, y, line, 8.0, MUTED)
-                y += 14 * k
-            return y + pad - 4 * k
+        if not m.get("connected", sfps is not None):
+            self.text(p, x0, y, "not on a server", 8.5, MUTED)
+            return y + 18 * k + pad - 4 * k
 
         # the three that matter, then the player counts: tiles
         pl = m.get("players")
@@ -615,7 +612,7 @@ class ServerPainter(Painter):
                      "READ", rgb)]
         else:
             prow = [("–", "SHARD PLAYERS", MUTED), ("–", "SERVER PLAYERS", MUTED),
-                    (m.get("players_note") or "not shown", "READ", MUTED)]
+                    ("–", "READ", MUTED)]
         rows = ([(_num(sfps), "SERVER FPS", server_fps_color(sfps)),
                  (_num(ping), "PING ms", ping_color(ping)),
                  (_num(loss, "{:.1f}%"), "PACKET LOSS", loss_color(loss))], prow)
@@ -633,6 +630,11 @@ class ServerPainter(Painter):
                           13 if big else 8.0, rgb, bold=True)
                 self.text(p, tx + 10 * k, y + 26 * k, label, 6.8, MUTED, spacing=0.6)
             y += 48 * k
+        if m.get("players_hint"):
+            for line in self.wrap(m["players_hint"], 7.8, inner, max_lines=5):
+                self.text(p, x0, y, line, 7.8, MUTED)
+                y += 13 * k
+            y += 3 * k
         y += 2 * k
 
         # the last few minutes
@@ -755,12 +757,25 @@ class ScanPainter(Painter):
         inner = x1 - x0
         sw = self.text(p, x1, y + 3 * k, f"{now['sig']:,}", 12, TEXT, bold=True, right=True)
         if best is None:
-            from .scanhud import UNKNOWN, UNKNOWN_MOVING
-            self.text(p, x0, y + 4 * k, "not a known rock", 10.5, AMBER, bold=True)
-            y += 24 * k
-            for line in self.wrap(UNKNOWN_MOVING if now.get("moving") else UNKNOWN, 8.0, inner):
-                self.text(p, x0, y, line, 8.0, MUTED)
-                y += 14 * k
+            mix = (now.get("mix") or [None])[0]
+            if mix is None:
+                self.text(p, x0, y + 4 * k, "not a known rock", 10.5, AMBER, bold=True)
+                y += 24 * k
+            else:                                  # a guess: amber, with a question mark
+                self.pill(p, x0, y + 1 * k, "MIXED CLUSTER?", AMBER)
+                y += 25 * k
+                for line in self.wrap(scanhud.mix_text(mix) + " ?", 12, inner, True):
+                    self.text(p, x0, y, line, 12, AMBER, bold=True)
+                    y += 20 * k
+                pay = [f"{g['name']} {money(g['price'])}" for g in mix["parts"] if g.get("price")]
+                if pay:
+                    self.text(p, x0, y, self.elide(" · ".join(pay) + " / SCU", 8.6, inner, True), 8.6,
+                              GREEN, bold=True)
+                    y += 16 * k
+            for part in scanhud.why(now):
+                for line in self.wrap(part, 8.0, inner, max_lines=3):
+                    self.text(p, x0, y, line, 8.0, MUTED)
+                    y += 14 * k
             return y + 2 * k
         name = f"{best['n']} × {best['name']}"
         size = 15 if self.width_of(name, 15, True) <= inner - sw - 10 * k else 11
@@ -814,6 +829,47 @@ def _measure(painter, model, w):
     pp.end()
     painter._height = h
     return h
+
+
+def spot(rect, size, corner, moved=(0, 0)):
+    """(x, y) of a panel of `size` in a corner of the game window `rect`, moved
+    by (out, up) px: out is away from the middle on both sides, minus is
+    towards it. It stays in the window and on its own half."""
+    x, y, w, h = rect
+    pw, ph = size
+    out, up = moved
+    side = max(0, min(MARGIN - out, w // 2 - pw))          # px from its side of the window
+    py = (TOP if corner.startswith("top") else h - ph - MARGIN) - up
+    return (x + side if corner.endswith("left") else x + w - pw - side,
+            y + max(0, min(py, h - ph)))
+
+
+def scan_spot(rect, size, corner, moved=(0, 0), route=None, server=None):
+    """(x, y) of the scan panel: in the route's corner, or next to the route
+    panel when that's up. `route`, `server`: those panels' (x, y, w, h), or None.
+    The first place that's free and in the window."""
+    x, y, w, h = rect
+    pw, ph = size
+    gap = MARGIN // 2
+    top = corner.startswith("top")
+    other = ("bottom" if top else "top") + "-" + _across(corner).split("-")[1]
+
+    def beside(box, c):
+        """Under and over (a bottom corner: over and under) a panel."""
+        px = spot(rect, size, c, moved)[0]
+        ys = [box[1] + box[3] + gap, box[1] - ph - gap]
+        return [(px, py) for py in (ys if top else ys[::-1])]
+
+    def free(p):
+        return y <= p[1] <= y + h - ph and not any(
+            b and p[0] < b[0] + b[2] and b[0] < p[0] + pw and p[1] < b[1] + b[3] and b[1] < p[1] + ph
+            for b in (route, server))
+    places = (beside(route, corner) if route else [spot(rect, size, corner, moved)])
+    places.append(spot(rect, size, other, moved))
+    if server:
+        places += beside(server, _across(corner))
+    places.append(spot(rect, size, _across(other), moved))
+    return next((p for p in places if free(p)), spot(rect, size, other, moved))
 
 
 def render_image(model, scale=1.0, opacity=0.72, width=WIDTH, cls=None):
@@ -930,9 +986,17 @@ def main(argv=None):
                                 | Qt.WindowDoesNotAcceptFocus)
             self.setAttribute(Qt.WA_TranslucentBackground)
             self.setAttribute(Qt.WA_ShowWithoutActivating)
-            self.painter = cls(args.scale, args.opacity)
+            self.cls, self.width100 = cls, width
             self.model = None
-            self.w = int(width * args.scale)
+            self.at = None                   # (x, y, w, h) where it was put
+            self.resize_to(args.scale)
+
+        def resize_to(self, scale):
+            """Drawn at this size from now on (1.0: as designed)."""
+            self.painter = self.cls(scale, args.opacity)
+            self.w = max(1, round(self.width100 * scale))
+            if self.model is not None:
+                self.set_model(self.model)
 
         def set_model(self, model):
             self.model = model
@@ -951,17 +1015,33 @@ def main(argv=None):
     scan = Panel(ScanPainter, SCAN_WIDTH)
     game = None if args.demo else GameWindow()
     last = {"sig": None}
+    size = {"pct": 100, "moved": (0, 0)}
 
-    def place(win, rect, corner, beyond=0):
-        """beyond: px further in from the corner (past another panel there)."""
-        if rect is None:
-            scr = app.primaryScreen().geometry()
-            rect = (scr.x(), scr.y(), scr.width(), scr.height())
-        x, y, w, h = rect
-        left = corner.endswith("left")
-        top = corner.startswith("top")
-        place_window(win, x + (MARGIN if left else w - win.width() - MARGIN),
-                     y + (MARGIN * 4 + beyond if top else h - win.height() - MARGIN - beyond))
+    def area(rect):
+        if rect is not None:
+            return rect
+        scr = app.primaryScreen().geometry()
+        return scr.x(), scr.y(), scr.width(), scr.height()
+
+    def put(win, xy):
+        win.at = (*xy, win.width(), win.height())
+        place_window(win, *xy)
+
+    def place(win, rect, corner):
+        put(win, spot(area(rect), (win.width(), win.height()), corner, size["moved"]))
+
+    def resized():
+        """Follow the size and position set in StarEdge, at once as they change."""
+        ctl = serverhud.controls()
+        pct, moved = ctl["scale"] or size["pct"], tuple(ctl["moved"] or size["moved"])  # None: not writing
+        if (pct, moved) == (size["pct"], size["moved"]):
+            return
+        if pct != size["pct"]:
+            for win in (panel, server, scan):
+                win.resize_to(args.scale * pct / 100)
+        size["pct"], size["moved"] = pct, moved
+        tick()                               # back into their corners
+        scan_tick()
 
     def hidden():
         """Every panel off for a moment (serverhud.hide_all)."""
@@ -1046,12 +1126,8 @@ def main(argv=None):
         if data != scan.model:
             scan.set_model(data)
         corner = _across(args.corner) if serverhud.controls()["swap"] else args.corner
-        used = panel.height() + MARGIN // 2 if panel.isVisible() else 0
-        room = rect[3] if rect else app.primaryScreen().geometry().height()
-        if used and used + scan.height() + MARGIN * 5 > room:      # no room past it: the
-            v, side = corner.split("-")                           # other corner, that height
-            corner, used = f"{'bottom' if v == 'top' else 'top'}-" + _across(corner).split("-")[1], 0
-        place(scan, rect, corner, used)
+        put(scan, scan_spot(area(rect), (scan.width(), scan.height()), corner, size["moved"],
+                            *(win.at if win.isVisible() else None for win in (panel, server))))
         if not scan.isVisible():
             scan.show()
         scan.raise_()
@@ -1061,10 +1137,12 @@ def main(argv=None):
     timer.start(1000)
     quick = QTimer()                      # hide fast, put back on the next tick
     quick.timeout.connect(hidden)
+    quick.timeout.connect(resized)
     quick.start(200)
     scanning = QTimer()
     scanning.timeout.connect(scan_tick)
     scanning.start(300)
+    resized()                             # the size set, before the first draw
     tick()
     signal.signal(signal.SIGINT, lambda *_: app.quit())
     signal.signal(signal.SIGTERM, lambda *_: app.quit())
