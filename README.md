@@ -149,8 +149,9 @@ staredge overlay --preview out.png                  # draw the overlay once
 
 How to install and start it is on your platform's page.
 
-Closing the control window leaves StarEdge in the tray; **Quit** is in the
-tray menu and on the Status tab.
+Closing the control window quits StarEdge, the Edge's pages and the overlay
+included, like **Quit** on the Status tab and in the tray menu. Minimise it to
+keep StarEdge running.
 
 ## Files
 

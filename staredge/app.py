@@ -323,6 +323,12 @@ class App:
             return
         self._down = True
         log.info("StarEdge stopping")
+        self.timer.stop()
+        if self.edge is not None:        # first: it's what you see
+            import shiboken6
+            self.edge.close()            # gives a docked bar's strip back
+            shiboken6.delete(self.edge)
+            self.edge = None
         try:
             self.dispatcher.stop()
         except Exception:
@@ -335,8 +341,6 @@ class App:
                 self.overlay_proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 self.overlay_proc.kill()
-        if self.edge is not None:
-            self.edge.close()
 
     def restart(self):
         """Start again with the saved settings (same flags)."""
@@ -394,3 +398,5 @@ def main(argv=None):
         return qapp.exec()
     finally:
         app.shutdown()
+        if win.tray is not None:
+            win.tray.hide()              # else Windows keeps the icon until hovered
