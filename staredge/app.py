@@ -160,6 +160,9 @@ def self_command(*more):
     return [sys.executable, "-m", "staredge", *more]
 
 
+SCREENS_SETTLE_MS = 1500        # monitors come and go in several steps
+
+
 # ---- the app ---------------------------------------------------------------------
 class App:
     def __init__(self, args, qapp):
@@ -172,6 +175,7 @@ class App:
         self.edge = self.uex = self.catalog = self.items = None
         self.overlay_proc = None
         self.edge_note = ""
+        self.edge_at = self.edge_shown = None      # where the pages are; called when they come up
         log.info("StarEdge starting on %s (game folder %s, channel %s)", plat.NAME,
                  paths.game_root(), self.channel())
 
@@ -184,6 +188,7 @@ class App:
         from . import sound
         sound.configure(self.settings)
         self._start_data()
+        self._watch_screens()
         self._start_edge()
         self._start_overlay()
         self._start_scan()
@@ -293,17 +298,68 @@ class App:
         log.info("edge: %s", self.edge_note)
         if placement is None and not windowed:
             return
-        from . import edge as edgemod
+        from . import edge as edgemod, winplace
         uex = self._page_data()
         self.edge = edgemod.EdgeWindow(self.state, placement, uex, self.catalog, self.items,
                                        windowed=bool(windowed), rail=s["touch_buttons"],
                                        screen=self.qapp.primaryScreen())
+        self.edge_at = self._place_key(placement)
+        winplace.pages = placement and (placement.screen.name(), placement.window)
+        self.edge.touched = self._edge_shown
+        self._edge_shown()
+
+    @staticmethod
+    def _place_key(pl):
+        """What tells one place for the pages from another."""
+        return pl and (pl.screen.name(), pl.window.getRect(), pl.bar.getRect(), pl.rotation)
+
+    def _edge_shown(self):
+        if self.edge_shown is not None:
+            self.edge_shown()
+
+    def _watch_screens(self):
+        """The Edge may be plugged in, or wake up, after StarEdge starts, and
+        go to sleep or change its size while it runs."""
+        from PySide6.QtCore import QTimer
+        self.screens_timer = QTimer()
+        self.screens_timer.setSingleShot(True)
+        self.screens_timer.setInterval(SCREENS_SETTLE_MS)
+        self.screens_timer.timeout.connect(self._screens_settled)
+
+        def watch(sc):
+            sc.geometryChanged.connect(lambda _g: self.screens_timer.start())
+        for sc in self.qapp.screens():
+            watch(sc)
+        self.qapp.screenAdded.connect(lambda sc: (watch(sc), self.screens_timer.start()))
+        self.qapp.screenRemoved.connect(self._screen_gone)
+
+    def _screen_gone(self, sc):
+        """The pages' screen went: close them, or they'd land on another one."""
+        if self.edge is not None and self.edge.pl is not None and self.edge.pl.screen is sc:
+            log.info("edge: its screen (%s) is gone", sc.name())
+            self._close_edge()
+        self.screens_timer.start()
+
+    def _screens_settled(self):
+        """The monitors changed: put the pages where they belong now."""
+        if getattr(self, "_down", False) or not self.settings["edge_on"]:
+            return
+        from . import bar
+        placement, windowed, note = bar.resolve(self.qapp, self.settings)
+        if windowed or (self.edge is None) == (placement is None) and (
+                placement is None or self._place_key(placement) == self.edge_at):
+            self.edge_note = note
+            return
+        self._close_edge()
+        self._start_edge()
 
     def _close_edge(self):
         if self.edge is None:
             return
         import shiboken6
         from . import edgectl
+        from . import winplace
+        winplace.pages = None
         self.edge.close()                # gives a docked bar's strip back
         shiboken6.delete(self.edge)
         self.edge = None
@@ -445,6 +501,9 @@ def main(argv=None):
     if argv and argv[0] == "overlay":
         from . import overlay
         return overlay.main(argv[1:])
+    if argv and argv[0] == "item-art":          # pictures from the game's models
+        from . import gamemodels
+        return gamemodels.main(argv[1:])
     if argv and argv[0] == "self-test":
         from . import selftest
         return selftest.main(argv[1:])
@@ -479,6 +538,8 @@ def main(argv=None):
     app = App(args, qapp)
     from .control import ControlWindow
     win = ControlWindow(app)
+    from .stacking import Above
+    win.above = Above(win, app)
     if not (args.hidden or s["start_hidden"]):
         win.show()
 

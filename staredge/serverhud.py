@@ -18,7 +18,7 @@ import os
 import time
 from collections import deque
 
-from . import scanhud
+from . import joinwatch, scanhud
 from .paths import STATE_DIR
 
 log = logging.getLogger(__name__)
@@ -202,7 +202,7 @@ def write(now=None):
     data = {"show": shown, "route": route_shown, "swap": swapped, "focus": focus,
             "hide": hidden, "scale": scale, "moved": moved, "at": now}
     if shown:
-        data.update(now=_now, hist={k: list(v) for k, v in _hist.items()},
+        data.update(join=joinwatch.current.model(now), now=_now, hist={k: list(v) for k, v in _hist.items()},
                     hitches_1m=hitches_last_minute(now), players=players,
                     players_hint=_players_hint(), connected=connected())
     try:

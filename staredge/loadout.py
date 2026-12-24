@@ -9,8 +9,12 @@ id and the port: at load-in the whole loadout, later each change. Ports:
     magazine_attach               the magazine in a weapon (the weapon's line
                                   comes just before)
     magazine_attach_N             spare magazines on your armour
-    medPen_attach_N               medpens
+    medPen_attach_N, oxyPen_attach_N   medpens: the oxygen pen slots take
+                                  them too, so the class tells what it is
     Armor_Helmet, Armor_Torso, Armor_Arms, Armor_Legs, Armor_Undersuit, backpack
+
+A load-in or respawn logs your body first (Body_ItemPort), then everything on
+it: what the body before it carried is forgotten there.
 
 An item that moves logs again with its new port, so a spare magazine
 reloaded into a gun leaves its armour slot and a medpen taken in hand leaves
@@ -25,10 +29,12 @@ import threading
 ARMOUR_PORTS = ("Armor_Helmet", "Armor_Torso", "Armor_Arms", "Armor_Legs",
                 "Armor_Undersuit", "backpack")
 HAND = "weapon_attach_hand_right"
+BODY = "Body_ItemPort"
 _WEAPON_PORT = re.compile(r"^(wep_stocked_\d+|wep_sidearm|utility_attach_\d+)$")
 _SPARE_MAG = re.compile(r"^magazine_attach_\d+$")
-_MEDPEN = re.compile(r"^medPen_attach_\d+$")
-_SLOT = re.compile(r"^(wep_|utility_attach_|magazine_attach_|medPen_attach_|Armor_|backpack$"
+_PEN_PORT = re.compile(r"^(medPen|oxyPen)_attach_\d+$")
+_MEDPEN = "crlf_consumable_healing"
+_SLOT = re.compile(r"^(wep_|utility_attach_|magazine_attach_|medPen_attach_|oxyPen_attach_|Armor_|backpack$"
                    r"|weapon_attach_hand_right$)")
 
 
@@ -39,13 +45,19 @@ class Loadout:
 
     def reset(self):
         with self.lock:
-            self.items = {}        # id -> [class, port, home port]
-            self.slots = {}        # port -> id (ports that hold one item)
-            self.loaded = {}       # weapon id -> magazine id
-            self._last = None      # id of the last weapon / tool logged
+            self._clear()
+
+    def _clear(self):
+        self.items = {}            # id -> [class, port, home port]
+        self.slots = {}            # port -> id (ports that hold one item)
+        self.loaded = {}           # weapon id -> magazine id
+        self._last = None          # id of the last weapon / tool logged
 
     def attach(self, item_id, cls, port):
         with self.lock:
+            if port == BODY:
+                self._clear()
+                return
             if port == "magazine_attach":
                 self._drop(item_id)                 # left a spare slot, say
                 w = self._last
@@ -99,7 +111,7 @@ class Loadout:
                                     "mag": self.items[m][0] if m in self.items else None})
                 elif _SPARE_MAG.match(port):
                     spares[cls] = spares.get(cls, 0) + 1
-                elif _MEDPEN.match(port):
+                elif _PEN_PORT.match(port) and cls.startswith(_MEDPEN):
                     medpens += 1
                 elif port in ARMOUR_PORTS:
                     armour[port] = cls

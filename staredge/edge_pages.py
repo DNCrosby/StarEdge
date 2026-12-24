@@ -23,7 +23,7 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtCore import QPointF
 from PySide6.QtGui import QBrush, QColor, QImage, QLinearGradient, QPen
 
-from . import mininglaser, scanhud
+from . import itemart, mininglaser, scanhud
 from . import situation as layout
 from .edge import (ACCENT, ALERT, BG, DIM, EDGE, H, INFO, MUTED, ON, PANEL, TEXT, W, WARN,
                    chip, drum_glass, drum_housing, draw_dial, draw_instrument, draw_roller, elide, fit, low_zones, panel,
@@ -511,7 +511,7 @@ def draw_loadout(p, view):
         return
     weapons = lo["weapons"][:4]
     used = set()
-    ch = (left.height() - 96) / max(4, len(weapons))
+    ch = (left.height() - 96) / max(3, len(weapons))
     for i, w in enumerate(weapons):
         r = QRectF(left.left() + 20, left.top() + 80 + i * ch, left.width() - 40, ch - 12)
         mag = w["mag"] or w["cls"] + "_mag"
@@ -524,6 +524,7 @@ def draw_loadout(p, view):
     x0, y = right.left() + 28, right.top() + 40
     text(p, x0, y, "MEDPENS", 24, MUTED, "l")
     n = lo["medpens"]
+    itemart.frame(p, QRectF(x0 + 150, y - 27, 130, 56), lambda p, q: itemart.weapon(p, q, "crlf_consumable_healing_01"), 8)
     text(p, right.right() - 28, y + 4, str(n), 56, ALERT if n == 0 else ON, "r", mono=True)
     y += 74
     p.setPen(QPen(EDGE, 2))
@@ -544,15 +545,30 @@ def draw_loadout(p, view):
     p.setPen(QPen(EDGE, 2))
     p.drawLine(right.left() + 24, y - 20, right.right() - 24, y - 20)
     text(p, x0, y, "ARMOUR", 24, MUTED, "l")
-    y += 40
-    for port, lab in ARMOUR_NAMES:
-        if y > right.bottom() - 24:
-            break
+    y += 26
+    n, g = len(ARMOUR_NAMES), 10
+    tw = (right.width() - 40 - (n - 1) * g) / n
+    for i, (port, lab) in enumerate(ARMOUR_NAMES):
         cls = lo["armour"].get(port)
-        text(p, x0, y, lab, 22, MUTED, "l", bold=False)
-        text(p, x0 + 170, y, elide(p, name(cls) if cls else "—", 22, right.width() - 230), 22,
-             TEXT if cls else DIM, "l")
-        y += 34
+        armour_tile(p, QRectF(right.left() + 20 + i * (tw + g), y, tw, right.bottom() - 18 - y), lab,
+                    name(cls) if cls else None, port, cls)
+
+
+def armour_tile(p, r, lab, name, port, cls):
+    """One piece of armour: its drawing, the slot and the name under it."""
+    pic = QRectF(r.left(), r.top(), r.width(), max(40, r.height() - 92))
+    itemart.frame(p, pic, lambda p, q: itemart.armour(p, q, port, cls))
+    cx = r.center().x()
+    text(p, cx, pic.bottom() + 20, lab, 18, MUTED, bold=False)
+    words, lines = (name or "—").split(), [""]
+    for w in words:                                   # up to three short lines
+        new = (lines[-1] + " " + w).strip()
+        if lines[-1] and elide(p, new, 17, r.width(), True) != new and len(lines) < 3:
+            lines.append(w)
+        else:
+            lines[-1] = new
+    for k, line in enumerate(lines):
+        text(p, cx, pic.bottom() + 43 + k * 21, elide(p, line, 17, r.width(), True), 17, TEXT if name else DIM)
 
 
 def weapon_card(p, r, w, wname, magname, spare, cap):
@@ -565,8 +581,12 @@ def weapon_card(p, r, w, wname, magname, spare, cap):
     text(p, r.left() + 24, cy - 22, slot, 20, MUTED, "l")
     if hand:
         chip(p, r.left() + 24, cy + 2, "IN HAND", ACCENT, h=40, px=20)
-    nx = r.left() + 210
-    text(p, nx, cy, elide(p, wname, 38, 640, True), fit(p, wname, 38, 640, 26), TEXT, "l")
+    ph = r.height() - 20
+    pw = min(300.0, ph * 2.15)
+    itemart.frame(p, QRectF(r.left() + 190, r.top() + 10, pw, ph), lambda p, q: itemart.weapon(p, q, w["cls"]))
+    nx = r.left() + 190 + pw + 28
+    room = r.right() - 28 - nx - (0 if w["cls"].startswith("grin_multitool") else 490 if cap and magname else 260)
+    text(p, nx, cy, elide(p, wname, 26, room, True), fit(p, wname, 38, room, 26), TEXT, "l")
     if w["cls"].startswith("grin_multitool"):
         return
     rx = r.right() - 28

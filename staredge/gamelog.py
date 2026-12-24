@@ -18,6 +18,7 @@ import collections
 import threading
 import time
 
+from . import gamemodels, joinwatch
 from .loadout import Loadout
 from .missions import MissionLog
 from .contractinfo import ContractInfo, clean_title
@@ -136,6 +137,7 @@ class LogExtras:
     def reset(self):
         with self.lock:
             self.player = self.hand = self._last_tool = None
+            joinwatch.current.reset()
             self.modules = {}
             self._note = None
             self.loadout.reset()
@@ -267,6 +269,7 @@ class LogExtras:
             return cls, self.modules.get(item_id)
 
     def feed(self, line):
+        joinwatch.current.feed(line)
         for hook in self.hooks:
             try:
                 hook(line)
@@ -446,6 +449,7 @@ class LogFollower(threading.Thread):
                 path = str(self.where())
                 if path != self.path:           # switched channel
                     self.path, ident = path, None
+                    gamemodels.current.game = os.path.dirname(path)
                 st = os.stat(self.path)
                 new_ident = (st.st_ino, st.st_dev) if st.st_ino else None
                 if ident is None or new_ident != ident or st.st_size < pos:
