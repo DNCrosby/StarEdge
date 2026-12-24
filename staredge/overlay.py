@@ -44,7 +44,7 @@ from .gamelog import LogExtras, LogFollower
 from .paths import AutoChannel, game_log
 from .plan import money
 from .starmap import LOCAL_HOP_MIN
-from . import scanhud, serverhud
+from . import region, scanhud, serverhud
 
 CORNERS = ("top-right", "top-left", "bottom-right", "bottom-left")
 APP_GONE_S = 20
@@ -61,6 +61,7 @@ MUTED = (139, 148, 158)
 BLUE = (88, 166, 255)
 GREEN = (63, 185, 80)
 ORANGE = (240, 136, 62)
+TEAL = (57, 197, 207)
 AMBER = (210, 153, 34)
 RED = (248, 81, 73)
 GREY = (110, 118, 129)
@@ -593,8 +594,9 @@ class ServerPainter(Painter):
         self.icon(p, x0, y - 1 * k, "server", 11, BLUE)
         self.text(p, x0 + 18 * k, y + 1 * k, "SERVER HEALTH", 8.5, BLUE, bold=True, spacing=1.2)
         if now.get("shard"):
-            self.text(p, x1, y + 1 * k, self.elide(now["shard"], 8.0, inner - 150 * k), 8.0, MUTED,
-                      right=True)
+            where = region.label(now["shard"])
+            if where:
+                self.pill(p, x1 - self.pill_width(where, False), y - 1 * k, where, BLUE)
         y += 30 * k
 
         if not m.get("connected", sfps is not None):
@@ -689,7 +691,14 @@ class ServerPainter(Painter):
         bin_, bout = now.get("in_bps"), now.get("out_bps")
         if bin_ or bout:
             self.row(p, x0, x1, y, "NETWORK",
-                     f"in {(bin_ or 0) / 1000:.0f} · out {(bout or 0) / 1000:.0f} kbit/s")
+                     f"in {(bin_ or 0) / 1000:.0f} - out {(bout or 0) / 1000:.0f} kbit/s", TEAL)
+            y += 15 * k
+        for what, value in region.details(now.get("shard")):       # which server this is
+            label, rgb = {"region": ("REGION", BLUE), "release": ("RELEASE", GREEN),
+                          "build": ("GAME BUILD", PURPLE), "shard": ("SHARD", ORANGE)}[what]
+            if what == "release" and value != "Live Release":
+                rgb = AMBER
+            self.row(p, x0, x1, y, label, self.elide(value, 8.4, inner - 90 * k), rgb)
             y += 15 * k
         return y + pad - 6 * k
 

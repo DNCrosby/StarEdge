@@ -13,7 +13,7 @@ import time
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPen
 
-from . import edgectl, players, scanhud, serverhud
+from . import edgectl, players, region, scanhud, serverhud
 from .edge import (ACCENT, ALERT, DIM, EDGE, H, INFO, MUTED, ON, PANEL, TEXT, W, WARN,
                    draw_bar, elide, fit, money, panel, scroll_text, short_place, text)
 from .edge_pages import nothing, title
@@ -120,11 +120,13 @@ def draw_hud(p, view):
     read = "" if pl is None else "now" if ago < 1 else f"{ago:.0f} min ago"
     pcol = DIM if pl is None else MUTED if ago > 15 else ON
     fps, ping, loss, mine = (now.get(k) for k in ("server_fps", "ping_ms", "loss_pct", "fps"))
+    where = region.label(now.get("shard"))
     tiles = [("SERVER FPS", _n(fps), _level(fps, 20, 10, True), ""),
              ("PING", _n(ping), _level(ping, 100, 200), "ms"),
              ("PACKET LOSS", _n(loss, ".1f", "%"), _level(loss, 0, 2), ""),
              ("HITCHES", _n(hit if hit is not None else now.get("hitches")),
               _level(hit, 2, 10) if hit is not None else TEXT, "last minute" if hit is not None else "total"),
+             ("REGION", where or "–", TEXT if where else DIM, region.place(now.get("shard")) or ""),
              ("SHARD PLAYERS", _n(pl and pl["shard"], "d"), pcol, read),
              ("SERVER PLAYERS", _n(pl and pl["server"], "d"), pcol, read),
              None,                                          # the refresh button
