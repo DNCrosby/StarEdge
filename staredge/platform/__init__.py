@@ -34,6 +34,8 @@ A backend provides:
 Optional: app_qpa(settings) -> Qt platform plugin for the whole app or None;
 reserve_bar(widget, dock) / release_bar(widget): keep other windows out of a
 bar's strip (dock: top / bottom / left / right; called before it shows);
+check_place(widget, screen, fix) -> what's wrong with the Edge's pages on their
+screen, or "" (Windows: on another monitor, or covered);
 migrate(config_dir, cache_dir) on the first run (Linux brings
 sc-deck's settings over), setup_actions() -> [(button label, fn)] for the
 Status tab (fn returns a message or None).

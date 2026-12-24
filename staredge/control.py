@@ -510,7 +510,9 @@ class ControlWindow(QMainWindow):
         self.displays_for = self._screens_now()
         box.blockSignals(True)
         box.clear()
-        box.addItem("Automatic: the Xeneon Edge when connected, else none", "auto")
+        found = monitors.find_edge(self.app.qapp.screens())
+        box.addItem("Automatic: the Xeneon Edge when connected, else none"
+                    + (f"  (now: {found.model() or found.name()})" if found else "  (now: not found)"), "auto")
         for name, text in self.displays_for:
             box.addItem(text, name)
         box.addItem("In a window (to try it)", "window")
@@ -522,11 +524,13 @@ class ControlWindow(QMainWindow):
 
     def _screens_now(self):
         out = []
+        edge = monitors.find_edge(self.app.qapp.screens())
         for sc in self.app.qapp.screens():
             long, short, _ = monitors.pixels(sc)
             wide = sc.geometry().width() >= sc.geometry().height()
             w, h = (long, short) if wide else (short, long)
-            out.append((sc.name(), f"Bar on {sc.name()}  {sc.manufacturer()} {sc.model()}  {w:.0f}x{h:.0f}"
+            out.append((sc.name(), ("The Xeneon Edge: " if sc == edge else "Bar on ")
+                        + f"{sc.name()}  {sc.manufacturer()} {sc.model()}  {w:.0f}x{h:.0f}"
                         + ("  (primary)" if sc == self.app.qapp.primaryScreen() else "")))
         return out
 
@@ -541,7 +545,7 @@ class ControlWindow(QMainWindow):
         self.st["game"].setText(
             (f"running ({game[1] or '?'})" if game else "not running")
             + f" · following {a.channel()} · {paths.game_root()}")
-        self.st["edge"].setText(a.edge_note or "—")
+        self.st["edge"].setText((a.edge_note or "—") + (a.edge.notice if a.edge is not None else ""))
         self.edge_box.setChecked(a.settings["edge_on"])
         if self.tray_edge is not None:
             self.tray_edge.setChecked(a.settings["edge_on"])
@@ -901,9 +905,10 @@ class ControlWindow(QMainWindow):
             self.opt[key].setEnabled(is_bar and on)
         self.opt["bar_rotation"].setEnabled(d not in ("window", "off") and on)
         sc = bar.screen_named(self.app.qapp, d) if is_bar else None
-        if sc is None:
+        fills = bar.is_edge(self.app.qapp, sc, self.opt["bar_size"].currentData())
+        if sc is None or fills:
             self.bar_note.setText("The Edge fills its screen; turn it if it's mounted standing."
-                                  if d == "auto" else "")
+                                  if d == "auto" or fills else "")
             return
         p = bar.place(sc, bar.rotation_for(sc, self.opt["bar_rotation"].currentData()),
                       self.opt["bar_dock"].currentData(), self.opt["bar_background"].currentData(),

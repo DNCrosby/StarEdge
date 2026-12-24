@@ -1,5 +1,10 @@
 Star Citizen telemetry on the Corsair Xeneon Edge or any monitor, with an overlay over the game, run from hotkeys.
 
+**New in 0.3.5**
+- **Windows: the pages stay on the Xeneon Edge.** StarEdge now checks that they really fill it, in front, and puts them right when Windows opened them on another monitor or another program covers them. If one keeps covering them, the Status tab names it.
+- **Picking the Edge by hand** under Options fills it; it used to get a bar half as wide.
+- The monitor list says which screen Automatic found, and which one is the Edge.
+
 **New in 0.3.4**
 - **Your haul survives a crash:** contracts, and what you've already loaded and dropped, are still there after a crash, a trip to the menu or a restart of StarEdge.
 - **The route follows you:** EN ROUTE while you jump to a stop, APPROACHING once you drop out there, HERE inside the station's zone, then on to the next. The Market page shows a station's prices while you approach.
