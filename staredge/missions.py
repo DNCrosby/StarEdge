@@ -9,8 +9,11 @@ objective (ObjectiveId) it belongs to:
     Objective Complete: Go to Comm Array ST1-02               (MissionId, ObjectiveId)
     <EndMission> ... MissionId[...] CompletionType[Complete]
 
-Only what was logged this game session is known: contracts accepted before
-the game started are missing until the game announces one of their objectives.
+Back in the game after a crash or a trip to the menu, the game lists every
+open contract again, with the same MissionId, but not what you've done of it:
+finished pickups are never mentioned. So contracts are kept, on disk too
+(remember, haul.json), and picked up where they were. Until the game has listed
+them they're `waiting`; the ones it doesn't list are over.
 
 Several contracts accepted together often get the objective text for only
 one of them (5.0: three Red Wind hauls, one "New Objective" line). Every
@@ -32,6 +35,10 @@ import re
 import time
 from dataclasses import dataclass, field
 
+SHOW_S = 3 * 3600         # out of the game this long: waiting contracts aren't shown
+KEEP_S = 7 * 86400        # and forgotten after this long
+LISTED_S = 90.0           # back in the game, it lists your contracts within this
+_HAUL_ID = re.compile(r"^(?:pickup|dropoff|screen_pickup)_")
 NO_MISSION = "00000000-0000-0000-0000-000000000000"
 
 # "Deliver 0/30 SCU of Processed Food to Canard View"
@@ -92,6 +99,8 @@ class Mission:
     markers: dict = field(default_factory=dict)    # objective id -> [(x, y, z)] marker positions
     states: dict = field(default_factory=dict)     # objective id -> last ObjectiveUpserted state
     screen_pickups: list = field(default_factory=list)  # pickup lines read off the screen
+    waiting: bool = False          # from before you left the game: not listed again yet
+    seen: float = field(default_factory=time.time)      # when it was last known to be open
 
     def open(self):
         return [o for o in self.objectives.values() if not o.done]
@@ -127,15 +136,71 @@ class MissionLog:
     def __init__(self):
         self.missions = {}     # id -> Mission, in order accepted
         self.ended = set()     # missions ended: later marker lines don't bring them back
+        self.kept = {}         # id -> Mission: not listed when you came back, in case it still is
+        self.clock = None      # the log's time now
+        self.joined = None     # log time you got back in, until the waiting ones are settled
 
     def reset(self):
-        self.missions = {}
+        """You left the game (or it started again): what was open waits."""
+        for m in self.missions.values():
+            if not m.waiting:
+                m.waiting, m.seen = True, self.clock or time.time()
+        self.joined = None
+
+    def entered(self, at):
+        """The game world has loaded."""
+        self.joined = at
+
+    def settle(self, at):
+        """Call with the log's time: what the game hasn't listed by now is over."""
+        if self.joined is None or at is None or at - self.joined < LISTED_S:
+            return
+        self.joined = None
+        for mid in [k for k, m in self.missions.items() if m.waiting]:
+            self.kept[mid] = self.missions.pop(mid)
 
     def _mission(self, mid):
         m = self.missions.get(mid)
+        if m is None and mid in self.kept:
+            m = self.missions[mid] = self.kept.pop(mid)
         if m is None:
             m = self.missions[mid] = Mission(mid)
+        elif m.waiting:                # listed again: carry on where it was
+            m.waiting = False
+            m.objectives = {k: o for k, o in m.objectives.items() if _HAUL_ID.match(k)}
+            m.markers = {k: v for k, v in m.markers.items() if _HAUL_ID.match(k)}
         return m
+
+    # ---- kept on disk ------------------------------------------------------
+    def dump(self):
+        """What to keep: {mission id: ...}, plain data."""
+        out = {}
+        for m in [*self.kept.values(), *self.missions.values()]:
+            if m.objectives or m.title:
+                out[m.id] = {
+                    "title": m.title, "accepted": m.accepted, "template": m.template, "contract": m.contract,
+                    "seen": round(m.seen if m.waiting or m.id in self.kept else self.clock or time.time()), "states": dict(m.states), "screen_pickups": list(m.screen_pickups),
+                    "markers": {k: [list(p) for p in v] for k, v in m.markers.items()},
+                    "objectives": [{"id": o.id, "text": o.text, "done": o.done, "inferred": o.inferred,
+                                    "kind": o.kind, "place": o.place, "cargo": o.cargo,
+                                    "scu": list(o.scu) if o.scu else None} for o in m.objectives.values()]}
+        return out
+
+    def restore(self, data, now=None):
+        """dump()'s contracts, waiting for the game to list them."""
+        now = time.time() if now is None else now
+        for mid, d in data.items():
+            if mid in self.missions or mid in self.ended or now - d["seen"] > KEEP_S:
+                continue
+            m = Mission(mid, d["title"], accepted=d["accepted"], template=d["template"], contract=d["contract"],
+                        markers={k: [tuple(p) for p in v] for k, v in d["markers"].items()},
+                        states=dict(d["states"]), screen_pickups=list(d["screen_pickups"]),
+                        waiting=True, seen=d["seen"])
+            for x in d["objectives"]:
+                o = m.objectives[x["id"]] = Objective(x["id"], x["text"], done=x["done"], inferred=x["inferred"])
+                o.kind, o.place, o.cargo = x["kind"], x["place"], x["cargo"]
+                o.scu = tuple(x["scu"]) if x["scu"] else None
+            self.missions[mid] = m
 
     def notification(self, text, mid, oid, at=None):
         if not mid or mid == NO_MISSION:
@@ -145,9 +210,9 @@ class MissionLog:
         head = head.strip()
         if head == "Contract Accepted":
             m = self._mission(mid)
-            m.title = rest or None
-            if at:
+            if at and not m.title:         # listed again later: it was accepted before
                 m.accepted = at
+            m.title = rest or m.title
         elif head == "New Objective" and oid:
             m = self._mission(mid)
             o = m.objectives.get(oid)
@@ -177,7 +242,7 @@ class MissionLog:
         """From ObjectiveUpserted: COMPLETED / FAILED / ABANDONED close an
         objective we know; INPROGRESS reopens it. Unknown objectives (hidden
         ones the HUD never announced) are ignored."""
-        m = self.missions.get(mid)
+        m = self._mission(mid) if mid in self.missions or mid in self.kept else None
         if m is not None:
             m.states[oid] = state
         o = m.objectives.get(oid) if m else None
@@ -298,11 +363,14 @@ class MissionLog:
 
     def end(self, mid):
         self.missions.pop(mid, None)
+        self.kept.pop(mid, None)
         self.ended.add(mid)
 
     # ---- reading -----------------------------------------------------------
     def active(self):
-        return [m for m in self.missions.values() if m.objectives or m.title]
+        now = time.time()
+        return [m for m in self.missions.values() if (m.objectives or m.title)
+                and not (m.waiting and now - m.seen > SHOW_S)]
 
     def stops(self, here=None):
         """Places with open objectives, in the order to visit: where you are

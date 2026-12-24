@@ -144,14 +144,14 @@ def learn_hold(prefs, ship, scu):
 
 
 TOAST_S = 1.8           # a toast stays this long
-toast = None            # (title, detail, level, monotonic time shown) or None
+toast = None            # (title, detail, level, monotonic time shown, seconds) or None
 
 
-def flash(title, detail="", level="info"):
+def flash(title, detail="", level="info", seconds=TOAST_S):
     """Show what a hotkey did across the bottom of the Edge for a moment.
     level: info (blue), on (green), off (grey), warn (amber)."""
     global toast
-    toast = (title, detail, level, time.monotonic())
+    toast = (title, detail, level, time.monotonic(), seconds)
     if not active:
         import logging
         logging.getLogger(__name__).info("(no Edge display) %s %s", title, detail)
@@ -163,9 +163,9 @@ def current_toast(now=None):
     if t is None:
         return None
     age = (time.monotonic() if now is None else now) - t[3]
-    if age > TOAST_S:
+    if age > t[4]:
         return None
-    return t[0], t[1], t[2], 1 - age / TOAST_S
+    return t[0], t[1], t[2], 1 - age / t[4]
 
 
 def next_ship(prefs):

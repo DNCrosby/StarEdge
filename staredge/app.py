@@ -175,6 +175,7 @@ class App:
         self.edge = self.uex = self.catalog = self.items = None
         self.overlay_proc = None
         self.edge_note = ""
+        self.reminded = set()            # contracts whose reminder was shown (plan.just_taken)
         self.edge_at = self.edge_shown = None      # where the pages are; called when they come up
         log.info("StarEdge starting on %s (game folder %s, channel %s)", plat.NAME,
                  paths.game_root(), self.channel())
@@ -207,6 +208,7 @@ class App:
         if s["game_log"] and not self.args.demo:
             from .gamelog import LogExtras, LogFollower
             self.extras = LogExtras(lookup_cargo=s["download"])
+            self.extras.remember()
             LogFollower(lambda: game_log(self.channel()), self.extras).start()
         screen = self.screen = None
         if s["ocr"] and not self.args.demo:
@@ -259,6 +261,9 @@ class App:
             self.feed = TelemetryClient(self.state.apply, on_status, self.channel,
                                         s["address"] or None, None)
         self.feed.start()
+        if self.extras is not None and not self.args.demo:
+            from . import whereabouts
+            whereabouts.Feeder(self.state).start()
 
     def _uex(self):
         """The UEX prices the Edge and the scan panel share, or None (off)."""
@@ -434,10 +439,13 @@ class App:
             self.listener.status = "off in the options"
 
     def tick(self):
-        from . import hudstate, serverhud
+        from . import edgectl, hudstate, serverhud
+        from .plan import just_taken
         snap = self.state.snapshot()
         serverhud.sample(snap)          # writes the overlay's file while it runs
         hudstate.track()
+        for r in just_taken(snap.route, self.reminded):
+            edgectl.flash(r.title, r.text, "on" if r.ok else "warn", seconds=12)
         if self.settings["hotkeys"]:
             self.dispatcher.reload_if_changed()
 

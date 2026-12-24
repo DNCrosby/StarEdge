@@ -42,9 +42,9 @@ import time
 from .contractinfo import clean_title
 from .gamelog import LogExtras, LogFollower
 from .paths import AutoChannel, game_log
-from .plan import money
-from .starmap import LOCAL_HOP_MIN
-from . import joinwatch, region, scanhud, serverhud
+from .plan import just_taken, money
+from .starmap import LOCAL_HOP_MIN, gm_text
+from . import joinwatch, region, scanhud, serverhud, whereabouts
 
 CORNERS = ("top-right", "top-left", "bottom-right", "bottom-left")
 APP_GONE_S = 20
@@ -75,7 +75,7 @@ def build(extras, always=False, focus=None):
         return None
     ids = [c[0] for c in contracts]
     detail = extras.contract_detail(focus) if focus in ids else None
-    return {"world": extras.world(), "route": extras.route(), "contracts": contracts,
+    return {"world": extras.world(), "where": extras.whereabouts(), "route": extras.route(), "contracts": contracts,
             "capacity": extras.capacity(), "ship": extras.prefs.intent or extras.prefs.ship,
             "focus": focus if detail else None, "focus_detail": detail,
             "focus_n": (ids.index(focus) + 1, len(ids)) if detail else None}
@@ -315,6 +315,22 @@ class Painter:
             yy += 15 * k
         return y + h + 9 * k
 
+    def reminder(self, p, r, x0, x1, y):
+        """What to know about the places of a contract (plan.Reminder): amber, or
+        green when it's good news."""
+        k = self.k
+        tone = GREEN if r.ok else AMBER
+        body = self.wrap(r.text, 8.6, x1 - x0 - 20 * k, False, 4)
+        h = 29 * k + len(body) * 15 * k + 4 * k
+        self.rrect(p, x0, y, x1 - x0, h, 7, fill=self.color(tone, 46), line=self.color(tone, 200), lw=1.2)
+        self.icon(p, x0 + 10 * k, y + 7 * k, "check" if r.ok else "alert", 11, tone)
+        self.text(p, x0 + 29 * k, y + 8 * k, r.title, 9.6, tone, bold=True, spacing=0.4)
+        yy = y + 27 * k
+        for t in body:
+            self.text(p, x0 + 10 * k, yy, t, 8.6, TEXT)
+            yy += 15 * k
+        return y + h + 9 * k
+
     # the panel -------------------------------------------------------------
     def paint(self, p, m, width):
         k = self.k
@@ -336,7 +352,8 @@ class Painter:
         right = x1
         if world.get("armistice"):
             right -= self.text(p, right, y + 2 * k, "ARMISTICE", 7.5, GREEN, bold=True, right=True) + 8 * k
-        here = world.get("location")
+        where = m.get("where")
+        here = whereabouts.label(where) or world.get("location")
         if here:
             self.text(p, right, y + 1 * k, self.elide(here, 8.5, right - x0 - 140 * k), 8.5, TEXT,
                       right=True)
@@ -351,6 +368,9 @@ class Painter:
 
         if route.alarm:
             y = self.alarm(p, route.alarm, x0, x1, y)
+
+        for r in (r for r in route.reminders if r.keep):
+            y = self.reminder(p, r, x0, x1, y)
 
         # totals tiles
         rate = route.per_hour()
@@ -398,7 +418,7 @@ class Painter:
             for i, st in enumerate(shown):
                 if not st.here:
                     # the leg flown to this stop
-                    how = (f"jump to {st.jump}" if st.jump else f"{st.leg_gm:.0f} Gm" if st.leg_gm
+                    how = (f"jump to {st.jump}" if st.jump else gm_text(st.leg_gm) if st.leg_gm
                            else "nearby" if st.leg_min <= LOCAL_HOP_MIN else "quantum")
                     leg = f"{how} · {st.leg_min:.0f} min" if st.leg_min else ""
                     if st.trip > 1:
@@ -412,7 +432,8 @@ class Painter:
                 mine = not focus or any(j.mission == focus for _t, j in st.jobs)
                 rgb = GREEN if st.here else BLUE if st is nxt else GREY
                 tag = "HERE" if st.here else "NEXT" if st is nxt else f"#{i + 1}"
-                eta = tag if st.here else f"{tag} · {st.eta_min:.0f}m"
+                going = None if st.here or st is not nxt else whereabouts.tag(where, st.place)
+                eta = tag if st.here else going or f"{tag} · {st.eta_min:.0f} min"
                 ew = self.text(p, x1, y + 2 * k, eta, 7.5, rgb, bold=True, right=True)
                 self.text(p, tx, y, self.elide(st.place, 10.5, x1 - tx - ew - 8 * k, True), 10.5,
                           TEXT if (st.here or st is nxt) else (200, 205, 212), bold=True,
@@ -430,7 +451,15 @@ class Painter:
                         px, y = tx, y + 21 * k
                     px += self.pill(p, px, y, lab, col, ic) + 5 * k
                 y += 21 * k
-                if cap and st.load_after is not None and (st.drops() or st.loads()):
+                cargo = bool(st.drops() or st.loads())
+                if route.big and cargo:            # can a Hull C load here
+                    word, tone = {True: ("dock", GREEN), False: ("no loading dock", RED)}.get(
+                        st.dock, ("dock unknown", AMBER))
+                    self.text(p, x1, y - 1 * k, f"{route.big[0]}: {word}", 7, tone, bold=st.dock is not True,
+                              right=True)
+                    if not cap or st.load_after is None:
+                        y += 13 * k
+                if cap and st.load_after is not None and cargo:
                     aw = self.text(p, tx, y - 1 * k, f"{st.load_after} SCU aboard after", 7, MUTED)
                     self.bar(p, tx + aw + 8 * k, y + 3 * k, 60 * k, 4 * k, st.load_after / cap, BLUE, 30)
                     y += 13 * k
@@ -510,6 +539,23 @@ class Painter:
         self.text(p, x0, y, " · ".join(foot), 6.8, GREY)
         y += 12 * k
         return y + pad - 4 * k
+
+
+class ReminderPainter(Painter):
+    """Only the reminders ({"reminders": [plan.Reminder]}), for a contract just
+    taken while the route panel is off."""
+
+    def paint(self, p, m, width):
+        k = self.k
+        pad = 9 * k
+        p.setRenderHint(self.q["QPainter"].Antialiasing, True)
+        p.setRenderHint(self.q["QPainter"].TextAntialiasing, True)
+        self.rrect(p, 0.5, 0.5, width - 1, self._height - 1, 10,
+                   fill=self.color(BG, 255 * self.opacity), line=self.color(GREY, 90))
+        y = pad
+        for r in m["reminders"]:
+            y = self.reminder(p, r, pad, width - pad, y)
+        return y
 
 
 SERVER_WIDTH = 320
@@ -1022,7 +1068,9 @@ def main(argv=None):
         from .demo import demo_extras
         extras = demo_extras()
     else:
+        extras.remember(write=False)
         LogFollower(args.game_log or (lambda: game_log(channel())), extras).start()
+        extras.where_file = True
     app = QApplication(["staredge-overlay"])
 
     if args.preview:
@@ -1080,6 +1128,7 @@ def main(argv=None):
             pp.end()
 
     panel = Panel()
+    note = Panel(ReminderPainter)
     server = Panel(ServerPainter, SERVER_WIDTH)
     scan = Panel(ScanPainter, SCAN_WIDTH)
     game = None if args.demo else GameWindow()
@@ -1106,7 +1155,7 @@ def main(argv=None):
         if (pct, moved) == (size["pct"], size["moved"]):
             return
         if pct != size["pct"]:
-            for win in (panel, server, scan):
+            for win in (panel, note, server, scan):
                 win.resize_to(args.scale * pct / 100)
         size["pct"], size["moved"] = pct, moved
         tick()                               # back into their corners
@@ -1116,6 +1165,7 @@ def main(argv=None):
         """Every panel off for a moment (serverhud.hide_all)."""
         if serverhud.controls().get("hide"):
             panel.hide()
+            note.hide()
             server.hide()
             scan.hide()
             last["sig"] = None
@@ -1172,6 +1222,16 @@ def main(argv=None):
                 if not panel.isVisible():
                     panel.show()
                 panel.raise_()
+        # a contract just taken to a place with a catch, while the route panel is off
+        new = just_taken(extras.route()) if not panel.isVisible() and (rect or args.always) else None
+        if not new:
+            note.hide()
+        else:
+            note.set_model({"reminders": new})
+            place(note, rect, route_corner)
+            if not note.isVisible():
+                note.show()
+            note.raise_()
         # the server panel: on while its hotkey says so (serverhud.py)
         data = serverhud.read() if (rect or args.always) else None
         if data is None:
@@ -1196,7 +1256,7 @@ def main(argv=None):
             scan.set_model(data)
         corner = _across(args.corner) if serverhud.controls()["swap"] else args.corner
         put(scan, scan_spot(area(rect), (scan.width(), scan.height()), corner, size["moved"],
-                            *(win.at if win.isVisible() else None for win in (panel, server))))
+                            *(win.at if win.isVisible() else None for win in (note if note.isVisible() else panel, server))))
         if not scan.isVisible():
             scan.show()
         scan.raise_()

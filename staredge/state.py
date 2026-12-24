@@ -12,6 +12,8 @@ import threading
 import time
 from collections import deque
 
+from . import whereabouts
+
 SECTIONS = ("vehicle", "weapons", "actor", "force_feedback", "turret", "game")
 STALE_S = 1.5
 LIVE_S = 3.0
@@ -853,6 +855,9 @@ class Snapshot:
             here = self.log_world.get("location")      # Game.log: last known place
             return [here] if here else None
         names = [n.display_name or n.id for n in loc.hierarchy if n.display_name or n.id]
+        w = self._extras.whereabouts() if self._extras is not None else None
+        if w and w["phase"] == whereabouts.APPROACH and not any(whereabouts.specific(n) for n in names):
+            names.append(w["place"])           # the game names it only once you're in its zone
         return names or None
 
     @property
