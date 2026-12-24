@@ -11,6 +11,7 @@ telemetry-only behaviour. Currently tracked:
 - the last known location (route start, arrival, location inventory)
 - contracts and their objectives (missions.MissionLog)
 """
+import json
 import logging
 import os
 import re
@@ -21,7 +22,9 @@ import time
 from . import gamemodels, joinwatch
 from .loadout import Loadout
 from .missions import MissionLog
+from .paths import STATE_DIR
 from .contractinfo import ContractInfo, clean_title
+from . import bigship, whereabouts
 from .plan import CargoLookup, MissionPrefs, Route, plan_route
 
 log = logging.getLogger(__name__)
@@ -70,6 +73,8 @@ ARMISTICE_FLAP_S = 1.5
 # dropped (ExitToMenu, kicks); the menu itself runs as gamerules="SC_Frontend"
 _MENU_LOAD = "Loading screen for Frontend_Main"
 _PU_RULES = 'gamerules="SC_Default"'
+_WORLD_LOAD = "Loading screen for "          # ... Pyro, Nyx, pu: you're in (the menu's is caught first)
+HAUL_FILE = STATE_DIR / "haul.json"
 
 
 def line_time(line):
@@ -116,11 +121,14 @@ class LogExtras:
         self.loadout = Loadout()  # weapons, magazines, medpens, armour
         self._last_tool = None    # id of the last multitool body seen
         self.ok = False           # True once the log has been read
+        self.where = (0.0, None)  # whereabouts.py: (when, where you are on your route)
+        self.where_file = False   # the overlay: read that from the app's file
         self.missions = MissionLog()
         self._note = None         # lines of a notification still being read
         # what happened, for notices: (log time, kind, text), numbered
         self.events = collections.deque(maxlen=64)
         self._event_seq = 0
+        self._haul = None         # haul.json: (path, whether to write it, what it says)
         self.hooks = []           # callables given every line
         self._clear_world()
 
@@ -149,6 +157,54 @@ class LogExtras:
             return {"armistice": self.armistice, "jurisdiction": self.jurisdiction,
                     "monitored": self.monitored, "qt_target": self.qt_target,
                     "location": self.location, "qt_arrived_at": self.qt_arrived_at}
+
+    def remember(self, write=True, path=HAUL_FILE):
+        """Keep the contracts and what's done of them in haul.json (`write`
+        False, the overlay: only read it), and start with what's there."""
+        self._haul = (path, write, None)
+        with self.lock:
+            self._load_haul()
+
+    def _load_haul(self):
+        try:
+            self.missions.restore(json.loads(self._haul[0].read_text())["missions"])
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            log.warning("can't read %s: %s", self._haul[0], e)
+
+    def log_time(self, lines):
+        """The log's clock, from the newest of these lines that has a time."""
+        for line in reversed(lines):
+            at = line_time(line if isinstance(line, str) else line.decode("utf-8", errors="replace"))
+            if at:
+                self.missions.clock = at
+                return
+
+    def save_haul(self):
+        """Write haul.json when anything in it changed."""
+        if not self._haul or not self._haul[1]:
+            return
+        path, write, before = self._haul
+        with self.lock:
+            data = self.missions.dump()
+        # (when each was last seen doesn't count as a change, but for its hour)
+        now = json.dumps({k: {**v, "seen": v["seen"] // 3600} for k, v in data.items()})
+        if now == before:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"at": time.time(), "missions": data}))
+            os.replace(tmp, path)
+            self._haul = (path, write, now)
+        except OSError as e:
+            log.warning("can't write %s: %s", path, e)
+
+    def whereabouts(self):
+        """whereabouts.Tracker.now, or None when it isn't known (or the app is off)."""
+        at, w = whereabouts.read() if self.where_file else self.where
+        return w if time.time() - at < whereabouts.STALE_S else None
 
     def _visible(self):
         self.prefs.refresh()
@@ -204,7 +260,11 @@ class LogExtras:
             self.cargo.want(ship)
         cap = self.capacity(ship)
         now = time.time()
+        w = self.whereabouts()
+        there = not (w and w["phase"]) or w["phase"] == whereabouts.AT
         with self.lock:
+            if w and w["phase"]:
+                here = w["names"]
             here = tuple(h for h in (here or [self.location]) if h)
             seen = self._screen_terms()
             for mid, d in seen.items():           # pickups the log doesn't name
@@ -224,17 +284,21 @@ class LogExtras:
                 if minutes:
                     deadlines[m.id] = (m.accepted + minutes * 60 - now) / 60
             ships = self.prefs.fleet_holds()
-            key = (here, cap, tuple(ships), tuple(terms.items()),
-                   tuple((m.id, m.title, tuple((o.id, o.text, o.place, o.done) for o in m.objectives.values()))
+            big = bigship.ship(self.prefs, ship)
+            key = (here, there, cap, big, bigship.refresh(), tuple(ships), tuple(terms.items()),
+                   tuple((m.id, m.title, m.waiting, tuple((o.id, o.text, o.place, o.done) for o in m.objectives.values()))
                          for m in missions),
                    int(now // 60) if deadlines else 0)
             if key == self._route_key:
                 return self._route
             try:
-                route = plan_route(missions, list(here), cap, deadlines=deadlines, terms=terms, ships=ships)
+                route = plan_route(missions, list(here), cap, deadlines=deadlines, terms=terms, ships=ships,
+                                   big=big, there=there)
             except Exception:
                 log.exception("route planning failed")
                 route = Route()
+            if any(m.waiting for m in missions):
+                route.warnings.insert(0, ("info", "kept from before you left: checked once you're back in"))
             self._route_key, self._route = key, route
             return route
 
@@ -292,13 +356,21 @@ class LogExtras:
             return
         if _MENU_LOAD in line or ("<Channel Disconnected>" in line and _PU_RULES in line):
             # Back at the main menu (or dropped from the PU): the game logs no end
-            # for open contracts here, but re-announces every one still open
-            # ("Contract Accepted") when you join again. So forget them now.
+            # for open contracts here, but lists every one still open ("Contract
+            # Accepted") when you join again. Until then they wait (missions.py).
             with self.lock:
+                self.missions.clock = line_time(line) or self.missions.clock
                 if self.missions.active():
-                    log.info("left the game world: clearing contracts and location")
+                    log.info("left the game world: contracts wait for the next time")
                 self._clear_world()
             return
+        if _WORLD_LOAD in line:
+            with self.lock:
+                self.missions.entered(line_time(line))
+            return
+        if self.missions.joined is not None:
+            with self.lock:
+                self.missions.settle(line_time(line))
         if "<RequestLocationInventory>" in line:
             m = _INVENTORY.search(line)
             if m and (not self.player or m["player"] == self.player):
@@ -407,7 +479,7 @@ class LogExtras:
             m = _ROUTE_START.search(line)
             if m:
                 start = place_name(m[1].strip())
-                if start != MARKER:
+                if start != MARKER and start != "Error":
                     self.location = start
                 return
             if "Arrived at Final Destination" in line:
@@ -465,7 +537,9 @@ class LogFollower(threading.Thread):
                     buf = lines.pop()
                     for line in lines:
                         self.extras.feed(line.rstrip(b"\r").decode("utf-8", errors="replace"))
+                    self.extras.log_time(lines)
                 self.extras.ok = True
+                self.extras.save_haul()
             except FileNotFoundError:
                 ident = None
             except Exception:
