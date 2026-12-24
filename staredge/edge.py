@@ -44,7 +44,8 @@ import re
 import time
 from dataclasses import dataclass
 
-from . import edgectl, monitors, night, sound, winplace
+from .starmap import gm_text
+from . import bigship, edgectl, monitors, night, sound, winplace
 from .ledfont import led_elide, led_text, led_width
 from . import fleet as fleetmod
 
@@ -482,6 +483,8 @@ class Market:
         self.capacity = self.wallet = self.ship = None
         self.chosen = False      # ship picked on the Edge (else the last flown)
         self.dock_only = False
+        self.stops = []          # [(place, loading dock?)] of your contracts, for a Hull C
+        self.big = None          # that ship's name
 
     @staticmethod
     def hold(ship, ex, catalog):
@@ -508,6 +511,14 @@ class Market:
             m.ship = prefs.ship if prefs is not None else None
         m.dock_only = fleetmod.dock_only(m.ship) and bool(m.capacity)
         m.wallet = s.uec or None
+        route = s.route if hasattr(s, "route") else None
+        if route is not None and route.big:
+            m.big = route.big[0]
+            seen = {}
+            for st in route.stops:
+                if st.drops() or st.loads():
+                    seen.setdefault(bigship.short(st.place), st.dock)
+            m.stops = list(seen.items())
         m.place, terms, m.fetched, err = uex.status()
         if not names:
             m.status = "Location unknown: it comes from Game.log once you've used a " \
@@ -526,7 +537,7 @@ class Market:
             m.system, m.system_runs, _ = uex.system_runs(m.capacity, m.wallet, n=ROWS,
                                                          dock_only=m.dock_only)
             if not m.runs and m.fetched is not None:      # not while they're loading
-                m.status = ("No run from here has a docking port at both ends"
+                m.status = ("No run from here has a loading dock at both ends"
                             if m.dock_only else "Nothing here sells for more elsewhere")
         for ship in (prefs.fleet if prefs is not None else []):
             scu = cls.hold(ship, ex, catalog)
@@ -2512,7 +2523,7 @@ def trip_text(run):
     where = run.destination
     if run.system and f"({run.system})" not in where:
         where += f" ({run.system})"
-    trip = "local" if not run.gm else f"{run.gm:.0f} Gm"
+    trip = "local" if not run.gm else gm_text(run.gm)
     return where, f"{trip} · {run.minutes:.0f} min"
 
 
@@ -2535,7 +2546,7 @@ def runs_title(market):
         if f.ship == market.ship:
             name = f.name
     how = "" if market.chosen else " · LAST FLOWN"
-    dock = " · DOCKS ONLY" if market.dock_only else ""
+    dock = " · LOADING DOCKS" if market.dock_only else ""
     return f"FROM HERE · {name.upper()} {market.capacity:,} SCU{how}{dock}"
 
 
@@ -2694,7 +2705,7 @@ def draw_runs(p, r, market):
         text(p, r.center().x(), r.center().y() + 30, market.status or "—", 30, MUTED, bold=False)
         return
     column_heads(p, r, "BUY → SELL / SCU")
-    for i, run in enumerate(market.runs[:ROWS]):
+    for i, run in enumerate(market.runs[:ROWS - bool(market.stops)]):
         where, trip = trip_text(run)
         board_row(p, r, i, run, prices_line(run), f"▲{run.margin:.0f}% · {where} · {trip}",
                   load_text(run), per_hour_text(run))
@@ -2712,9 +2723,9 @@ def draw_system(p, r, market):
         text(p, r.center().x(), r.center().y() + 30, msg, 30, MUTED, bold=False)
         return
     column_heads(p, r, "BUY → SELL / SCU")
-    for i, run in enumerate(market.system_runs[:ROWS]):
+    for i, run in enumerate(market.system_runs[:ROWS - bool(market.stops)]):
         mins = f"{run.minutes:.0f} min"
-        trip = f"{run.gm:.0f} Gm · {mins}" if run.gm else mins
+        trip = f"{gm_text(run.gm)} · {mins}" if run.gm else mins
         board_row(p, r, i, run, prices_line(run),
                   f"{short_place(run.origin)} → {short_place(run.destination)}",
                   load_text(run), trip)
@@ -2727,7 +2738,7 @@ def draw_bargains(p, r, market):
         text(p, r.center().x(), r.center().y() + 30, msg, 28, MUTED, bold=False)
         return
     column_heads(p, r, "PRICE HERE / SCU")
-    for i, b in enumerate(market.bargains[:ROWS]):
+    for i, b in enumerate(market.bargains[:ROWS - bool(market.stops)]):
         run = b.run
         where, trip = trip_text(run)
         board_row(p, r, i, run,
@@ -2774,10 +2785,44 @@ def pitch_gap(px):
     return pitch(px)
 
 
+def draw_docks(p, r, market):
+    """Your contracts' stops, and whether a Hull C can load and unload there."""
+    p.setPen(QPen(EDGE, 2))
+    p.setBrush(QColor("#0d1319"))
+    p.drawRoundedRect(r, 12, 12)
+    no, unsure = [sum(d is v for _, d in market.stops) for v in (False, None)]
+    name = market.big.upper()
+    verdict, col = ((f"{name} CAN'T USE {no} STOP{'S' if no > 1 else ''}", DOWN) if no else
+                    (f"{name}: {unsure} STOP{'S' if unsure > 1 else ''} UNKNOWN", WARN) if unsure else
+                    (f"{name} CAN LOAD AT EVERY STOP", UP))
+    y, x = r.center().y() + 1, r.left() + 24
+    x += text(p, x, y, "YOUR CONTRACTS", 22, MUTED, "l") + 24
+    x += text(p, x, y, verdict, 26, col, "l") + 40
+    marks = {True: ("✓", UP, ""), False: ("✕", DOWN, " · no loading dock"), None: ("?", WARN, " · not known")}
+    items = [(f"{marks[d][0]} {place}{marks[d][2]}", marks[d][1]) for place, d in
+             sorted(market.stops, key=lambda s: (s[1] is True, s[1] is None))]      # the trouble first
+    px, gap = 26, 36
+    while px > 16:
+        p.setFont(font(px))
+        if sum(p.fontMetrics().horizontalAdvance(t) + gap for t, _ in items) <= r.right() - x:
+            break
+        px -= 1
+    for i, (t, c) in enumerate(items):
+        p.setFont(font(px))
+        if x + p.fontMetrics().horizontalAdvance(t) > r.right() - (70 if i < len(items) - 1 else 12):
+            text(p, x, y, f"+{len(items) - i}", px, MUTED, "l")
+            break
+        x += text(p, x, y, t, px, c, "l") + gap
+
+
 def draw_market(p, view):
     s, market = view.s, view.market
     m, gap = 24, 18
     top, bh = m + HEADER_H + gap, H - 2 * m - HEADER_H - 102 - 2 * gap
+    if market.stops:                        # your contracts, in the place of a row
+        docks = QRectF(m, top, W - 2 * m, ROW_H - gap + 8)
+        draw_docks(p, docks, market)
+        top, bh = top + ROW_H + 8, bh - ROW_H - 8
     bw = (W - 2 * m - 2 * gap) / 3          # here | the system | bargains here
     head = QRectF(m, m, W - 2 * m, HEADER_H)
     boards = [QRectF(m + i * (bw + gap), top, bw, bh) for i in range(3)]

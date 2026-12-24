@@ -53,7 +53,7 @@ on `windows11`.
 | Panel | Hotkey | Shows |
 |---|---|---|
 | **Server health** | Ctrl+; | server FPS, ping and packet loss with their last minutes, the server's region (US, EU, ASIA, AUS), players on the shard and server, frame times, your PC's FPS and VRAM, and which server it is: region, live or PTU, game build, shard |
-| **Contract route** | Ctrl+' | your open contracts as one route: where to load and drop what, time, payout, aUEC per hour. Ctrl+. steps through each contract's objectives |
+| **Contract route** | Ctrl+' | your open contracts as one route: where to load and drop what, time, payout, aUEC per hour. Ctrl+. steps through each contract's objectives. Taking cargo to or from Starlight reminds you that it only loads in a hangar, also with the panel off. With a Hull C, D or E in your fleet, each contract you take tells you whether that ship can load and unload at its stops (it needs a loading dock), and every stop is marked; the Market page shows the same for all your contracts |
 | **Scan signature** | Ctrl+\ | in scan, mining and salvage mode, what the signature you aim at is (17,925 = 5 × Gold), what it sells for and the last few seen |
 
 - Clicks go through the panels. They follow the game window and hide when it
@@ -86,6 +86,14 @@ on `windows11`.
 - **Every panel starts off.** Store the ones you want on the Status tab and
   recall them there or with **Ctrl+=**. After a crash they come back as they
   were; *When StarEdge starts* changes that.
+- The route does all the pickups first, in the quickest order, then all the
+  drop-offs, in the quickest order from the last pickup.
+- It follows you: EN ROUTE while you jump to a stop, APPROACHING once you drop
+  out there, HERE inside the station's zone, and on to the next stop when you've
+  loaded or dropped everything, or left.
+- After a crash, a trip to the menu or a restart of StarEdge, your contracts and
+  what you've already loaded and dropped are still there (`haul.json`). The game
+  lists your open contracts when you're back in; any it doesn't list go.
 - When the hold is too small for the contracts, the route says how many trips it
   takes and which ship of your cargo fleet would do it in one.
 - On Linux it's an X11 window, on Windows a topmost click-through window.
@@ -325,7 +333,7 @@ night lighting, maps, OCR regions) and caches, if there are any.
 | `bar.py` | which display, and the bar's place, size and rotation |
 | `overlay.py`, `serverhud.py`, `scanhud.py` | the overlay and the files that drive it |
 | `telemetry.py`, `protos.py`, `state.py`, `situation.py`, `demo.py` | telemetry |
-| `gamelog.py`, `missions.py`, `plan.py`, `starmap.py`, `contractinfo.py`, `loadout.py` | Game.log, contracts and the route |
+| `gamelog.py`, `missions.py`, `plan.py`, `whereabouts.py`, `starmap.py`, `contractinfo.py`, `loadout.py` | Game.log, contracts and the route |
 | `uex.py`, `fleet.py`, `items.py`, `wiki.py` | UEX and the wiki |
 | `gamemodels.py`, `itemart.py` | Pictures of your gear: from the models in the game's `Data.p4k` (only read), or drawings |
 | `ocr.py`, `contractshot.py`, `screen.py`, `qtlog.py` | OCR, contract payouts off the screen, the game window, the jump log |

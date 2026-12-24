@@ -8,18 +8,21 @@ load and drop at each, over every open contract, given
 - time limits and payouts (contractinfo: from the wiki), to say what each
   contract adds to the route and which ones would finish late.
 
-plan_route searches stop orders (branch and bound, nearest and most useful
-first) for the quickest route that does every job and meets time limits.
+plan_route puts every pickup before every drop-off, and searches (branch and
+bound) for the quickest way round the pickups, then the quickest way round the
+drop-offs from the last of them.
 
 Plus the contracts you removed by hand (`MissionPrefs`), kept in
 StarEdge's config folder: missions.json, which the deck and the overlay both read.
 """
 import json
 import logging
+import re
 import threading
+import time
 from dataclasses import dataclass, field
 
-from . import starmap
+from . import bigship, starmap
 from .paths import CONFIG_DIR
 from .starmap import body_of, same_place   # noqa: F401 (used by callers too)
 
@@ -184,9 +187,9 @@ class CargoLookup:
 # Planning
 # --------------------------------------------------------------------------
 NODE_LIMIT = 12000          # stops tried per plan (the first one tried is the greedy route)
+BEAM = 40                   # routes kept side by side for a good one to start from
 VALUE_NODE_LIMIT = 2500     # per contract, to see what it adds to the route
 MAX_VALUED = 8              # contracts valued one by one (more: skip the values)
-UNDONE_MIN = 120.0          # cost of leaving a job out of the plan
 LATE_MIN = 45.0             # cost of finishing a contract after its time limit...
 LATE_PER_MIN = 2.0          # ...plus this per minute over
 # TODO: turn back on later. Off since 2026-12-23 at the user's request: time
@@ -232,6 +235,7 @@ class PlannedStop:
     jump: str | None = None                       # the system jumped to on the way here
     trip: int = 0                                 # >1: back here for the rest (hold too small)
     eta_min: float = 0.0                          # minutes from now to leaving here
+    dock: bool | None = None                      # has a loading dock (bigship.py); None: not known
 
     def lines(self):
         return [j.summary() for _, j in self.jobs]
@@ -284,6 +288,24 @@ class Alarm:
     short: str = ""               # for a small space: "2 TRIPS: 424 SCU, hold 288"
 
 
+# What to know before taking cargo to or from a place: (its name, headline, why).
+PLACE_NOTES = (
+    (re.compile(r"\bStarlight\b", re.I), "STARLIGHT: HANGAR LOADING ONLY",
+     "No external cargo elevator or box to fly into. Take a ship that can load and unload in a hangar."),
+)
+MAX_STOPS = 24           # a planned route has no more stops than this
+REMIND_S = 30.0          # a reminder pops up for this long after you take the contract
+
+
+@dataclass
+class Reminder:
+    title: str
+    text: str
+    missions: dict                # mission id -> when it was accepted (time.time())
+    ok: bool = False              # good news
+    keep: bool = True             # stays on the route panel; else only pops up
+
+
 @dataclass
 class Route:
     stops: list = field(default_factory=list)       # [PlannedStop]
@@ -294,6 +316,8 @@ class Route:
     warnings: list = field(default_factory=list)    # [(level, text)]: "caution" / "info"
     complete: bool = True
     peak_load: int = 0
+    reminders: list = field(default_factory=list)   # [Reminder]: what to know about its places
+    big: tuple | None = None      # (name, in use) of a ship that needs loading docks (bigship.py)
     alarm: object = None                            # Alarm: why it can't be run as it is
 
     @property
@@ -318,7 +342,8 @@ def _left(o):
 
 class _State:
     """Where the simulated run stands: what's left of each job, what's aboard."""
-    __slots__ = ("left", "aboard", "load", "others", "place", "t", "trips", "finish", "peak")
+    __slots__ = ("left", "aboard", "load", "others", "place", "t", "trips", "finish", "peak",
+                 "dropping", "pick")
 
     def copy(self):
         n = _State.__new__(_State)
@@ -326,6 +351,7 @@ class _State:
                                                dict(self.trips), dict(self.finish))
         n.load, n.others, n.place, n.t, n.peak = (self.load, set(self.others), self.place,
                                                   self.t, self.peak)
+        n.dropping, n.pick = self.dropping, self.pick
         return n
 
 
@@ -335,7 +361,8 @@ class _Problem:
         self.here = here_names
         self.deadlines = deadlines            # mission id -> minutes left
         self.order = {m.id: i for i, m in enumerate(missions)}
-        self.jobs = []                        # dicts: kind, mission, title, o, seq, key, left0
+        self.jobs = []                        # dicts: kind, mission, title, o, place, seq, key, left0
+        systems = _systems([m for m in missions if m.id not in hidden], here_names)
         for m in missions:
             if m.id in hidden:
                 continue
@@ -344,10 +371,16 @@ class _Problem:
                     continue
                 kind = o.kind if o.kind in ("deliver", "pickup") else "other"
                 self.jobs.append(dict(kind=kind, mission=m.id, title=m.title, o=o,
-                                      seq=len(self.jobs), left0=_left(o),
+                                      place=starmap.gateway(o.place, systems[m.id]), seq=len(self.jobs), left0=_left(o),
                                       key=(m.id, (o.cargo or "").lower())))
         self.deliveries = [i for i, j in enumerate(self.jobs) if j["kind"] == "deliver"]
         self.pickups = [i for i, j in enumerate(self.jobs) if j["kind"] == "pickup"]
+        done = {}                             # job key -> how many of its pickups are done
+        for m in missions:
+            for o in m.objectives.values():
+                if o.done and o.kind == "pickup":
+                    k = (m.id, (o.cargo or "").lower())
+                    done[k] = done.get(k, 0) + 1
         # "Collect Quartz From X" doesn't say how much: it's what the contract
         # still has to deliver of that cargo (shared out when several pickups
         # have the same cargo)
@@ -358,10 +391,23 @@ class _Problem:
             due = [self.jobs[d]["left0"] for d in self.deliveries if self.jobs[d]["key"] == j["key"]]
             if due and None not in due:
                 same = [p for p in self.pickups if self.jobs[p]["key"] == j["key"]]
-                total = sum(due)
-                share, extra = divmod(total, len(same))
+                # finished pickups had their share: that's aboard (or dropped)
+                got = done.get(j["key"], 0)
+                due = sum(due)
+                if got:
+                    total = sum(self.jobs[d]["o"].scu[1] for d in self.deliveries
+                                if self.jobs[d]["key"] == j["key"])
+                    due = min(due, round(total * len(same) / (len(same) + got)))
+                share, extra = divmod(due, len(same))
                 j["left0"] = share + (1 if same.index(i) < extra else 0)
         self.other = [i for i, j in enumerate(self.jobs) if j["kind"] == "other"]
+        self.timed = TIME_LIMITS and bool(deadlines)
+        # the least it can take to get to and stop at each place, for the search's bound
+        names = {j["place"].lower(): j["place"] for j in self.jobs}
+        start = self.start_place()
+        self.least = {k: starmap.STOP_MIN + min((starmap.travel(a, name)[0] for a in [start, *names.values()]
+                                                if a != name or a == start), default=0.0)
+                      for k, name in names.items()}
 
     def start_place(self):
         """The most precise of the names for where you are (they come widest
@@ -380,74 +426,159 @@ class _Problem:
         s.aboard = {}
         for i in self.deliveries:
             j = self.jobs[i]
-            if j["mission"] == skip or j["key"] in open_pick:
-                continue
             k = j["key"]
+            if j["mission"] == skip:
+                continue
+            if k in open_pick:                  # aboard: what the open pickups won't bring
+                mine = [s.left[p] for p in self.pickups if self.jobs[p]["key"] == k]
+                due = [self.jobs[d]["left0"] for d in self.deliveries if self.jobs[d]["key"] == k]
+                if None not in mine and None not in due and sum(due) > sum(mine):
+                    s.aboard[k] = sum(due) - sum(mine)
+                continue
             prev = s.aboard.get(k, 0)
             s.aboard[k] = None if j["left0"] is None or prev is None else prev + j["left0"]
         s.load = sum(v for v in s.aboard.values() if v)
         s.peak = s.load
         s.place = self.start_place()
         s.t, s.trips, s.finish = 0.0, {}, {}
+        s.dropping, s.pick = False, 0.0       # in the drop-off part; minutes spent on pickups
+        self.phase(s)
         return s
 
     # ---- what can be done where ---------------------------------------------
+    def room(self, s):
+        return None if self.capacity is None else max(0, self.capacity - s.load)
+
+    def loadable(self, s):
+        room = self.room(s)
+        return [i for i in self.pickups if s.left[i] != 0 and (room is None or room > 0 or s.left[i] is None)]
+
+    def droppable(self, s):
+        return [i for i in self.deliveries if s.left[i] != 0 and s.aboard.get(self.jobs[i]["key"], 0) != 0]
+
+    def phase(self, s):
+        """Pickups come first, then the drop-offs: on to those once nothing more
+        can be loaded, and back to loading (another trip) once all is dropped."""
+        if s.dropping:
+            s.dropping = bool(self.droppable(s))
+        elif not self.loadable(s):
+            s.dropping = bool(self.droppable(s))
+
     def work(self, s):
-        """{place key: [name, [drop job], [pickup job], [other job]]} doable now."""
+        """{(part, place key): [name, [drop job], [pickup job], [other job]]}
+        doable now: only pickups in the pickup part, only drops in the other.
+        When what's left to collect doesn't fit the hold, a trip may also end
+        before it's full."""
         w = {}
-        for i in self.deliveries:
-            if s.left[i] == 0:
-                continue
-            have = s.aboard.get(self.jobs[i]["key"], 0)
-            if have is None or have > 0:
-                o = self.jobs[i]["o"]
-                w.setdefault(o.place.lower(), [o.place, [], [], []])[1].append(i)
-        room = None if self.capacity is None else max(0, self.capacity - s.load)
-        for i in self.pickups:
-            if s.left[i] == 0:
-                continue
-            if room is None or room > 0 or s.left[i] is None:
-                o = self.jobs[i]["o"]
-                w.setdefault(o.place.lower(), [o.place, [], [], []])[2].append(i)
-        for i in s.others:
-            o = self.jobs[i]["o"]
-            w.setdefault(o.place.lower(), [o.place, [], [], []])[3].append(i)
+
+        def add(part, slot, jobs):
+            for i in jobs:
+                at = self.jobs[i]["place"]
+                w.setdefault((part, at.lower()), [at, [], [], []])[slot].append(i)
+        if not s.dropping:
+            add("load", 2, self.loadable(s))
+        room = self.room(s)
+        if s.dropping or (room is not None and sum(s.left[i] or 0 for i in self.pickups) > room):
+            add("drop", 1, self.droppable(s))
+        elsewhere = []
+        for i in s.others:                     # along with a stop there, else one of its own
+            k = self.jobs[i]["place"].lower()
+            at = [w[p, k] for p in ("load", "drop") if (p, k) in w]
+            for item in at:
+                item[3].append(i)
+            if not at:
+                elsewhere.append(i)
+        add("other", 3, elsewhere)
         return w
 
-    def remaining_places(self, s):
-        names = {self.jobs[i]["o"].place.lower() for i, n in enumerate(s.left)
+    def rest(self, s):
+        """Minutes the rest takes at least: a leg to and a stop at every place
+        with something left, and moving the cargo."""
+        names = {self.jobs[i]["place"].lower() for i, n in enumerate(s.left)
                  if n != 0 and self.jobs[i]["kind"] in ("deliver", "pickup")}
-        names |= {self.jobs[i]["o"].place.lower() for i in s.others}
-        return len(names)
+        names |= {self.jobs[i]["place"].lower() for i in s.others}
+        return sum(self.least[n] for n in names) + starmap.SCU_MIN * sum(n for n in s.left if n)
+
+    def rest_pick(self, s):
+        """The same for just the pickups."""
+        left = [i for i in self.pickups if s.left[i] != 0]
+        return (sum(self.least[n] for n in {self.jobs[i]["place"].lower() for i in left})
+                + starmap.SCU_MIN * sum(s.left[i] or 0 for i in left))
 
     def undone(self, s):
         return sum(1 for i, n in enumerate(s.left)
                    if n != 0 and self.jobs[i]["kind"] in ("deliver", "pickup")) + len(s.others)
+
+    def cost(self, s, ahead=True):
+        """What makes one plan better than another, first things first: jobs
+        done, time limits, the quickest way round the pickups (to the minute:
+        the times are estimates), then the quickest way from there. `ahead`:
+        the least it can come to from here on."""
+        return (0 if ahead else self.undone(s), self.late_cost(s),
+                round(s.pick + (self.rest_pick(s) if ahead else 0)),
+                s.t + (self.rest(s) if ahead else 0))
 
     def rank(self, s, item):
         """Order to try stops in: the first dive is a sensible greedy route."""
         name, drops, picks, _ = item
         at = bool(s.place) and same_place(name, s.place)
         minutes, _ = starmap.travel(s.place, name)
-        partial = any(self.jobs[i]["left0"] and (s.aboard.get(self.jobs[i]["key"]) or 0) < s.left[i]
-                      and any(self.jobs[p]["key"] == self.jobs[i]["key"] and s.left[p] != 0
-                              for p in self.pickups)
-                      and (self.capacity is None or s.load < self.capacity)
-                      for i in drops)
         first = min(((self.order[self.jobs[i]["mission"]], self.jobs[i]["seq"])
                      for i in drops + picks), default=(99, 0))
-        return (not at, partial, not drops, round(minutes), first, name.lower())
+        return (not picks and not s.dropping, not at, round(minutes), first, name.lower())
 
     def visit(self, s, name, drops, picks, others):
         """(new state, PlannedStop) after stopping at `name`, or (None, None)."""
         n = s.copy()
         stop = PlannedStop(name, body=body_of(name))
+        here = name.lower()
+        loaded = moved = 0
+        if drops:
+            n.dropping = True
+            moved = self._drop(n, stop, drops)
+        elif picks:
+            loaded = self._load(n, stop, picks, name)
+        was = n.dropping
+        self.phase(n)
+        if (drops or picks) and n.dropping != was:       # the next part starts here
+            if n.dropping:
+                moved += self._drop(n, stop, [i for i in self.droppable(n)
+                                              if self.jobs[i]["place"].lower() == here])
+            else:
+                loaded += self._load(n, stop, [i for i in self.loadable(n)
+                                               if self.jobs[i]["place"].lower() == here], name)
+            self.phase(n)
+        for i in others:
+            j = self.jobs[i]
+            stop.jobs.append((j["title"], Job(j["mission"], j["title"], j["o"], j["o"].kind,
+                                              None, None)))
+            n.others.discard(i)
+            n.finish[j["mission"]] = None
+        if not stop.jobs:
+            return None, None
+        leg, gm = starmap.travel(s.place, name)
+        n.t = s.t + leg + starmap.STOP_MIN + starmap.SCU_MIN * (moved + loaded)
+        if not drops:
+            n.pick += leg + starmap.STOP_MIN + starmap.SCU_MIN * loaded
+        for mid, at in n.finish.items():
+            if at is None:
+                n.finish[mid] = n.t
+        n.place = name
+        stop.leg_min, stop.leg_gm, stop.eta_min = leg, gm, n.t
+        stop.jump = starmap.jump_to(s.place, name)
+        stop.load_after = n.load
+        return n, stop
+
+    def _drop(self, n, stop, drops):
+        """Drop what's aboard for these jobs; the SCU moved."""
         moved = 0
-        for i in drops:                                 # drop first: frees room
+        for i in drops:
             j = self.jobs[i]
             k = j["key"]
-            have = n.aboard.get(k)
+            have = n.aboard.get(k, 0)
             left = n.left[i]
+            if have == 0:                       # another drop here took the last of it
+                continue
             amount = left if have is None or left is None else min(have, left)
             stop.jobs.append((j["title"], Job(j["mission"], j["title"], j["o"], "deliver",
                                               j["o"].cargo, amount, of=left)))
@@ -459,8 +590,13 @@ class _Problem:
                 moved += amount
             else:
                 n.left[i] = 0
-            n.finish[j["mission"]] = None               # set below, after the stop's time
-        want = self._allocate(n, picks, name)
+            n.finish[j["mission"]] = None               # set in visit, after the stop's time
+        return moved
+
+    def _load(self, n, stop, picks, place):
+        """Load what fits of these jobs; the SCU moved."""
+        moved = 0
+        want = self._allocate(n, picks, place)
         for i in picks:
             j = self.jobs[i]
             k = j["key"]
@@ -482,25 +618,8 @@ class _Problem:
                 n.load += amount
                 moved += amount
             n.finish[j["mission"]] = None
-        for i in others:
-            j = self.jobs[i]
-            stop.jobs.append((j["title"], Job(j["mission"], j["title"], j["o"], j["o"].kind,
-                                              None, None)))
-            n.others.discard(i)
-            n.finish[j["mission"]] = None
-        if not stop.jobs:
-            return None, None
-        leg, gm = starmap.travel(s.place, name)
-        n.t = s.t + leg + starmap.STOP_MIN + starmap.SCU_MIN * moved
-        for mid, at in n.finish.items():
-            if at is None:
-                n.finish[mid] = n.t
-        n.place = name
         n.peak = max(n.peak, n.load)
-        stop.leg_min, stop.leg_gm, stop.eta_min = leg, gm, n.t
-        stop.jump = starmap.jump_to(s.place, name)
-        stop.load_after = n.load
-        return n, stop
+        return moved
 
     def _allocate(self, s, picks, place):
         """SCU to load from each pickup here ({job: SCU}): with room for it
@@ -517,7 +636,7 @@ class _Problem:
         spare = {k: s.aboard.get(k) or 0 for k in by_key}   # already aboard for these
 
         def dest_rank(i):
-            return (starmap.travel(place, self.jobs[i]["o"].place)[0], self.jobs[i]["seq"])
+            return (starmap.travel(place, self.jobs[i]["place"])[0], self.jobs[i]["seq"])
         want = {}
         for d in sorted((d for d in self.deliveries
                          if self.jobs[d]["key"] in by_key and s.left[d]), key=dest_rank):
@@ -556,24 +675,35 @@ class _Problem:
                 cost += LATE_MIN + LATE_PER_MIN * (at - limit)
         return cost
 
-    def solve(self, start, max_stops, node_limit):
+    def solve(self, start, max_stops, node_limit, width=BEAM):
         """(stops, end state, complete): the cheapest plan found."""
-        best = {"cost": float("inf"), "stops": [], "state": start, "complete": True}
+        best = {"cost": (float("inf"),), "stops": [], "state": start, "complete": True}
         nodes = [0]
 
+        known = {}                   # what's left and where -> the quickest ways to get there
+
+        def slower(s, n):
+            """Been here before with the same left to do, sooner and in no more stops."""
+            if self.timed:
+                return False
+            key = (s.place, s.dropping, tuple(s.left), frozenset(s.others))
+            ways = known.setdefault(key, [])
+            if any(t <= s.t and p <= s.pick and m <= n for t, p, m in ways):
+                return True
+            ways.append((s.t, s.pick, n))
+            return False
+
         def finish(s, path):
-            undone = self.undone(s)
-            cost = s.t + UNDONE_MIN * undone + self.late_cost(s)
+            cost = self.cost(s, ahead=False)
             if cost < best["cost"]:
-                best.update(cost=cost, stops=list(path), state=s, complete=undone == 0)
+                best.update(cost=cost, stops=list(path), state=s, complete=cost[0] == 0)
 
         def dive(s, path):
             nodes[0] += 1
             if len(path) >= max_stops or nodes[0] > node_limit:
                 finish(s, path)
                 return
-            # bound: every place still to visit costs at least a stop
-            if s.t + starmap.STOP_MIN * self.remaining_places(s) + self.late_cost(s) >= best["cost"]:
+            if self.cost(s) >= best["cost"] or slower(s, len(path)):
                 return
             work = self.work(s)
             went = False
@@ -588,17 +718,63 @@ class _Problem:
             if not went:
                 finish(s, path)
 
+        # a good route first (the most promising few after each stop), then every
+        # order that could beat it
+        level = [(start, [])]
+        for _ in range(max_stops):
+            after = []
+            for s, path in level:
+                work = self.work(s)
+                if not work:
+                    finish(s, path)
+                for item in work.values():
+                    n, stop = self.visit(s, *item)
+                    if n is not None:
+                        after.append((self.cost(n), len(after), n, path + [stop]))
+            level, seen = [], set()
+            for _c, _i, n, path in sorted(after, key=lambda a: a[:2]):
+                key = (n.place, n.dropping, tuple(n.left), frozenset(n.others))
+                if key not in seen and len(level) < width:
+                    seen.add(key)
+                    level.append((n, path))
+        for s, path in level:
+            finish(s, path)
         dive(start, [])
         return best["stops"], best["state"], best["complete"]
 
 
+def _systems(missions, here):
+    """{mission id: the star systems it's likely in, best first}: where its
+    other places are, then the other contracts', then where you are. For
+    "Nyx Gateway", which Stanton and Pyro both have."""
+    count = {}
+    for m in missions:
+        c = count[m.id] = {}
+        for o in m.objectives.values():
+            if o.place and starmap.gateway(o.place, ("Stanton", "Pyro", "Nyx")) == o.place:
+                system = starmap.locate(o.place).system
+                if system:
+                    c[system] = c.get(system, 0) + 1
+    total = {}
+    for c in count.values():
+        for k, n in c.items():
+            total[k] = total.get(k, 0) + n
+    at = [starmap.locate(h).system for h in reversed(here)
+          if starmap.gateway(h, ("Stanton", "Pyro", "Nyx")) == h]
+
+    def best(c):
+        return sorted(c, key=lambda k: -c[k])
+    return {mid: [x for x in best(c) + best(total) + at if x] for mid, c in count.items()}
+
+
 def plan_route(missions, here=None, capacity=None, hidden=(), deadlines=None, terms=None,
-               max_stops=14, node_limit=NODE_LIMIT, value_contracts=True, ships=()):
+               max_stops=MAX_STOPS, node_limit=NODE_LIMIT, value_contracts=True, ships=(), big=None,
+               there=True):
     """The route for the open objectives of `missions` (missions.Mission, oldest
     first): stops in order with what to load and drop at each, travel times,
     and what each contract brings.
 
-    `here`: names of where you are. `capacity`: SCU (None: no limit).
+    `here`: names of where you are (`there` False: on the way there). `capacity`: SCU (None: no limit).
     `deadlines`: {mission id: minutes left}. `terms`: {mission id: (reward,
     rep, blueprint)} for the contract values. `ships`: [(SCU, class)] of your
     fleet, to name one that needs no second trip.
@@ -607,14 +783,16 @@ def plan_route(missions, here=None, capacity=None, hidden=(), deadlines=None, te
     pickup in the same contract is aboard only after that pickup; cargo with
     none (already collected, or a pickup the log never showed) is taken as
     aboard. A pickup loads what fits, cargo for the nearest drop-offs first.
-    The search tries stop orders (nearest and most useful first) and keeps
-    the quickest that does every job, preferring to meet time limits."""
+    All the pickups come first, in the quickest order, then all the drop-offs, in
+    the quickest order from the last pickup (that place's own drops are made
+    there and then). Only when the hold can't take it all does it go in trips,
+    each of them pickups first."""
     here_names = [h for h in (here or []) if h]
     deadlines = deadlines or {}
     terms = terms or {}
     prob = _Problem(missions, here_names, capacity, hidden, deadlines)
     stops, end, complete = prob.solve(prob.start(), max_stops, node_limit)
-    if stops and here_names and any(same_place(stops[0].place, h) for h in here_names):
+    if there and stops and here_names and any(same_place(stops[0].place, h) for h in here_names):
         stops[0].here = True
     route = Route(stops=stops, minutes=end.t, capacity=capacity, complete=complete,
                   peak_load=end.peak, gm=sum(st.leg_gm or 0 for st in stops))
@@ -636,6 +814,10 @@ def plan_route(missions, here=None, capacity=None, hidden=(), deadlines=None, te
         route.values[mid] = ContractValue(mid, titles.get(mid), reward, added,
                                           deadlines.get(mid), end.finish.get(mid), rep, bp)
     route.warnings = _warnings(route, prob, here_names)
+    route.big = big
+    for st in stops:
+        st.dock = bigship.dock(st.place)
+    route.reminders = _reminders(missions, hidden, big, prob)
     route.alarm = _alarm(route, prob, missions, here_names, capacity, hidden, deadlines,
                          max_stops, ships)
     lost = [m for m in missions if m.id not in hidden
@@ -656,7 +838,87 @@ def plan_route(missions, here=None, capacity=None, hidden=(), deadlines=None, te
     return route
 
 
-def plan(missions, here=None, capacity=None, hidden=(), max_stops=14):
+def _reminders(missions, hidden, big=None, prob=None):
+    out = _dock_reminders(missions, hidden, big, prob) if big else []
+    if big and big[1]:                 # flying a Hull C, or about to: that says it all
+        return out
+    for rx, title, text in PLACE_NOTES:
+        mids = {m.id: m.accepted for m in missions if m.id not in hidden
+                and any(o.kind in ("deliver", "pickup") and o.place and rx.search(o.place) for o in m.open())}
+        if mids:
+            out.append(Reminder(title, text, mids))
+    return out
+
+
+def _dock_reminders(missions, hidden, big, prob):
+    """One for every cargo contract, for when it's taken; and with the ship in
+    use, one that stays with every stop it can't use."""
+    name, in_use = big[0].upper(), big[1]
+    out, never = [], {}
+    for m in missions:
+        if m.id in hidden:
+            continue
+        jobs = [j for j in prob.jobs if j["mission"] == m.id and j["kind"] in ("deliver", "pickup")]
+        gaps = _unknown_ends(m)
+        if not jobs and not gaps:
+            continue
+        what = {}                       # place -> pickup / drop-off / both
+        for j in jobs:
+            what.setdefault(bigship.short(j["place"]), (j["place"], set()))[1].add(
+                "drop-off" if j["kind"] == "deliver" else "pickup")
+        has = {p: bigship.dock(full) for p, (full, _) in what.items()}
+        no = [f"{p} ({' and '.join(sorted(what[p][1], reverse=True))})" for p in what if has[p] is False]
+        unsure = [p for p in what if has[p] is None]
+        for p in what:
+            if has[p] is False:
+                never[p] = None
+        doubt = ([f"Not known for {', '.join(unsure)}."] if unsure else []) + (
+            [f"The {' and '.join(gaps)} {'is' if len(gaps) == 1 else 'are'}n't known yet."] if gaps else [])
+        at = {m.id: m.accepted}
+        if no:
+            out.append(Reminder(f"{name} CAN'T DO THIS ONE", " ".join(
+                [f"No loading dock at {', '.join(no)}. Take a ship that fits a hangar."] + doubt), at, keep=False))
+        elif doubt:
+            out.append(Reminder(f"{name}: CHECK THE STOPS", " ".join(
+                doubt + ([f"Loading dock at {', '.join(p for p in what if has[p])}."]
+                         if any(has.values()) else [])), at, keep=False))
+        else:
+            out.append(Reminder(f"{name} CAN DO THIS ONE", f"Loading dock at every stop: {', '.join(what)}.",
+                                at, ok=True, keep=False))
+    if never and in_use:
+        out.insert(0, Reminder(f"{name}: NO LOADING DOCK", f"It can't load or unload at {', '.join(never)}. "
+                               "Take a ship that fits a hangar for that.", {}))
+    return out
+
+
+def _unknown_ends(m):
+    """["pickup", "drop-off"]: what the contract has that nobody has named yet."""
+    done = ("COMPLETED", "FAILED", "ABANDONED", "CANCELLED")
+    out = []
+    if any(oid.startswith("pickup") and oid not in m.objectives and m.states.get(oid) not in done
+           for oid in m.markers):
+        out.append("pickup")
+    if any(o.kind == "deliver" and (not o.place or starmap.only_system(o.place)) for o in m.open()):
+        out.append("drop-off")
+    return out
+
+
+def just_taken(route, seen=None, now=None):
+    """The reminders for contracts taken in the last REMIND_S. `seen`: a set the
+    caller keeps, to get each only once per contract."""
+    now = time.time() if now is None else now
+    out = []
+    for r in route.reminders:
+        new = {(mid, r.title) for mid, at in r.missions.items() if at and now - at < REMIND_S}
+        if seen is not None:
+            new -= seen
+            seen |= new
+        if new:
+            out.append(r)
+    return out
+
+
+def plan(missions, here=None, capacity=None, hidden=(), max_stops=MAX_STOPS):
     """The stops alone (see plan_route)."""
     return plan_route(missions, here, capacity, hidden, max_stops=max_stops,
                       value_contracts=False).stops
@@ -725,6 +987,9 @@ def _warnings(route, prob, here_names):
             if v.per_hour() < 0.4 * rate and v.added_min >= 10:
                 out.append(("info", f"{short(v.title)} adds {v.added_min:.0f} min "
                                     f"for {money(v.reward)}: low value"))
+    first_drop = next((i for i, st in enumerate(route.stops) if st.drops()), None)
+    if first_drop is not None and any(st.loads() for st in route.stops[first_drop + 1:]):
+        out.append(("info", "the hold can't take every pickup at once: goes in trips"))
     return out
 
 

@@ -201,15 +201,15 @@ def best_runs(rows, terminals, capacity=None, wallet=None, n=MAX_RUNS,
     """The n most profitable single trips from routes rows. With no hold
     size (capacity None or 0) there's no honest load: runs are per SCU
     (scu None, profit per SCU), best margin per SCU first. dock_only: a ship
-    that can't land (Hull C): both ends need a docking port."""
+    that can't use a hangar (Hull C): both ends need a loading dock."""
     by_id = {t["id"]: t for t in terminals}
     runs = []
     for r in rows:
         buy, sell = r.get("price_origin") or 0, r.get("price_destination") or 0
         if buy <= 0 or sell <= buy or (r.get("scu_origin") or 0) <= 0:
             continue
-        if dock_only and not (r.get("has_docking_port_origin")
-                              and r.get("has_docking_port_destination")):
+        if dock_only and not (r.get("has_loading_dock_origin")
+                              and r.get("has_loading_dock_destination")):
             continue
         if capacity:
             limits = [("hold", int(capacity))]
@@ -306,7 +306,7 @@ def system_runs(prices, terminals, system, capacity=None, wallet=None, codes=Non
         t = terms.get(r.get("id_terminal"))
         if t is None or now - (r.get("date_modified") or 0) > PRICE_MAX_AGE_S:
             continue
-        if dock_only and not t.get("has_docking_port"):
+        if dock_only and not t.get("has_loading_dock"):
             continue
         cid = r.get("id_commodity")
         if (r.get("price_buy") or 0) > 0 and (r.get("scu_buy") or 0) > 0:

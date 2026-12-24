@@ -20,8 +20,8 @@ CATALOG_TTL_S = 7 * 24 * 3600
 PAGE = 50
 MAX_PAGES = 40
 
-# Can't land: they trade only where both ends have a docking port (stations,
-# Levski). UEX's routes say which terminals have one.
+# Can't use a hangar: they trade only where both ends have a loading dock (the
+# box outside big stations, and Levski). UEX says which have one (bigship.py).
 DOCK_ONLY = {"MISC_Hull_C", "MISC_Hull_D", "MISC_Hull_E"}
 
 # Variants that aren't separate ships you'd own (store displays).

@@ -1,5 +1,14 @@
 Star Citizen telemetry on the Corsair Xeneon Edge or any monitor, with an overlay over the game, run from hotkeys.
 
+**New in 0.3.4**
+- **Your haul survives a crash:** contracts, and what you've already loaded and dropped, are still there after a crash, a trip to the menu or a restart of StarEdge.
+- **The route follows you:** EN ROUTE while you jump to a stop, APPROACHING once you drop out there, HERE inside the station's zone, then on to the next. The Market page shows a station's prices while you approach.
+- **All pickups first, then all drop-offs,** each by the quickest way round. If the hold can't take it all, it goes in trips.
+- **Better routes in Pyro:** real distances between its stations, and the Nyx Gateway in Pyro is no longer mistaken for the one in Stanton.
+- **Can a Hull C do it?** With a Hull C, D or E in your fleet, each contract you take tells you whether that ship can load and unload at every stop, also on the Market page. The market now only suggests runs with a loading dock at both ends for those ships.
+- **Starlight reminder:** it only loads in a hangar.
+- Times on the route say "min" (a bare "m" read as meters), and short trips show Mm or km. With some pickups done, the rest no longer show the whole amount.
+
 **New in 0.3.3**
 - **The Xeneon Edge is found more reliably,** above all on Windows: with any display scaling, by its hardware ID when Windows gives no name, and also when you plug it in or wake it after StarEdge started. If it isn't found, the Status tab lists the monitors StarEdge sees; please include that line in a report.
 - **StarEdge's own window no longer hides behind the Edge's pages** when both are on the same screen. On Linux with Wayland this needs KDE.
