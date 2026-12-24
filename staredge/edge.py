@@ -59,6 +59,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 log = logging.getLogger(__name__)
 
 W, H = 2560, 720          # design size (the Edge's native mode)
+PLACE_MS, PLACE_FIXES = 5000, 6      # Windows: checks that the pages show on their screen
 RAIL_W = 236              # the touch buttons' column beside the page (design px)
 FPS = 30                  # while flying; IDLE_FPS otherwise
 STRIP_H = 150             # the compass / quantum strip across the top
@@ -3143,6 +3144,8 @@ class EdgeWindow(QWidget):
                  windowed=False, screen=None, rail="off"):
         self.pl = placement
         self.touched = None                # called after a touch (stacking.py)
+        self.notice = ""                   # what's wrong with its place, for the Status tab
+        self.fixes = PLACE_FIXES
         windowed = windowed or placement is None
         flags = (Qt.Window if windowed else
                  Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowStaysOnTopHint)
@@ -3175,6 +3178,12 @@ class EdgeWindow(QWidget):
         elif placement.window == placement.screen.geometry():
             self.setGeometry(placement.window)
             self.showFullScreen()
+            from . import platform as plat
+            if hasattr(plat, "check_place"):
+                self.placer = QTimer(self)
+                self.placer.timeout.connect(self.check_place)
+                self.placer.start(PLACE_MS)
+                QTimer.singleShot(400, self, self.check_place)
         else:                       # a bar, the desktop kept round it
             self.setGeometry(placement.window)
             from . import platform as plat
@@ -3184,6 +3193,31 @@ class EdgeWindow(QWidget):
                 except Exception as e:
                     log.warning("bar: can't reserve its strip of the screen: %s", e)
             self.show()
+
+    def check_place(self):
+        """Windows: whether the pages really fill their screen, in front.
+        Another program's window there that stays on top too (iCUE's widgets)
+        may come up later and cover them: come forward again, a few times,
+        then only say so."""
+        from . import platform as plat
+        try:
+            found = plat.check_place(self, self.pl.screen, fix=self.fixes > 0)
+        except Exception as e:
+            log.info("edge: can't check its place: %s", e)
+            self.placer.stop()
+            return
+        if found:
+            if self.fixes > 0:
+                log.warning("edge: the pages were %s: %s", found, "put right" if self.fixes > 1 else
+                            "put right a last time")
+                self.fixes -= 1
+                if self.touched is not None:
+                    self.touched()         # StarEdge's own window stays above them
+                return
+        notice = f". But the pages are {found}" if found else ""
+        if notice != self.notice:
+            self.notice = notice
+            log.info("edge: %s", notice[6:] if notice else "the pages are in front again")
 
     def tick(self):
         self.view.update(self.state.snapshot())
