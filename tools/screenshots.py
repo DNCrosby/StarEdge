@@ -75,7 +75,7 @@ def server_model():
     return {"now": dict(server_fps=fps[-1], ping_ms=ping[-1], loss_pct=0.1, server_min_ms=31,
                         server_max_ms=58, hitches=12, fps=84, frame_ms=11.9, main_ms=9.8,
                         render_ms=7.1, gpu_ms=10.6, vram_used_mb=9100, vram_budget_mb=15200,
-                        in_bps=212_000, out_bps=38_000, shard="demo shard"),
+                        in_bps=212_000, out_bps=38_000, shard="pub_euw1b_00000000_010"),
             "hist": {"server_fps": fps, "ping_ms": ping}, "hitches_1m": 0, "at": time.time(),
             "players": {"shard": 412, "server": 58, "at": time.time()}}
 

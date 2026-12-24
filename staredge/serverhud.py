@@ -81,6 +81,12 @@ def _value(s, path):
         return None
 
 
+def shard(s):
+    """The shard's name, or None. The game has two fields for it and fills in
+    only shard_id (LIVE 5.0): "pub_use1b_13459838_220"."""
+    return _value(s, "shard_id") or _value(s, "shard_name") or None
+
+
 def sample(s, now=None):
     """Take one sample (at most once a second) and write the file if shown."""
     global _last_sample, _now, _online_at, players
@@ -91,7 +97,7 @@ def sample(s, now=None):
     live = getattr(s, "live", False) and s.raw("game", "debug") is not None
     if live:
         _now = {k: _value(s, p) for k, p in FIELDS.items()}
-        _now["shard"] = _value(s, "shard_name") or None
+        _now["shard"] = shard(s) if _now["server_fps"] is not None else None     # not in the menu
         for k in GRAPHED:
             _hist[k].append(_now.get(k))
         if _now.get("hitches") is not None:

@@ -231,7 +231,7 @@ class DemoFeed(threading.Thread):
             d.server.fps, d.server.min_frame_time_ms, d.server.max_frame_time_ms = fps, 31, 58
             d.server.hitch_count = 12 + int(t > 40)
             d.vram.used_mb, d.vram.budget_mb = 9100, 15200
-            d.shard_name = "demo shard"
+            d.shard_id = "pub_euw1b_00000000_010"
         st = f.actor.state
         st.operator_mode = 1 if t < 8 else (
             5 if 38 < t < 44 else 6 if SCAN[0] <= t < SCAN[1] else 2)   # INACTIVE / MISSILE / SCANNING / FLIGHT
