@@ -132,6 +132,12 @@ def find_edge(app):
     return find_screen(app)
 
 
+def is_edge(app, sc, size="auto"):
+    """The Edge itself, picked by hand: filled as when it's found, unless a
+    size was chosen for it."""
+    return size == "auto" and sc is not None and sc == find_edge(app)
+
+
 def screen_named(app, name):
     for sc in app.screens():
         if sc.name() == name:
@@ -164,6 +170,9 @@ def resolve(app, settings):
     sc = screen_named(app, d)
     if sc is None:
         return None, None, (f"monitor {d} isn't connected: the overlay and hotkeys only")
+    if is_edge(app, sc, settings.get("bar_size", "auto")):
+        p = place(sc, rotation_for(sc, rot_setting), "center", "black", edge=True)
+        return p, None, f"Xeneon Edge on {sc.name()} ({sc.model() or '?'}), picked by hand, turned {p.rotation}°"
     p = place(sc, rotation_for(sc, rot_setting), settings.get("bar_dock", "bottom"),
               settings.get("bar_background", "black"), size=settings.get("bar_size", "auto"))
     return p, None, (f"bar on {sc.name()} ({sc.model() or '?'}): {int(p.length)}x"
