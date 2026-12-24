@@ -80,6 +80,15 @@ def _sound():
     return f"miniaudio {miniaudio.__version__}"
 
 
+def _models():
+    """The zstd reader for the game's files (item pictures)."""
+    from . import gamemodels
+    packed = bytes.fromhex("28b52ffd2005290000") + b"hello"
+    if gamemodels._unzstd(packed, 5) != b"hello":
+        raise RuntimeError("zstd misread")
+    return "zstd"
+
+
 def _ocr():
     from PIL import Image, ImageDraw, ImageFont
     from .ocr import Engine, signature
@@ -100,7 +109,7 @@ def main(argv):
     from .app import load_fonts
     qapp = QApplication(["StarEdge"])
     load_fonts()
-    tests = [_backend, _fonts, _edge, _windows, _telemetry, _https, _sound]
+    tests = [_backend, _fonts, _edge, _windows, _telemetry, _https, _sound, _models]
     if "--ocr" in argv:
         tests.append(_ocr)
     lines, failed = [f"StarEdge {__version__} on {sys.platform}, Python {sys.version.split()[0]}"], 0

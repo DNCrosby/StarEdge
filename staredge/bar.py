@@ -155,8 +155,10 @@ def resolve(app, settings):
     if d == "auto":
         sc = find_edge(app)
         if sc is None:
-            return None, None, ("no Xeneon Edge connected: the overlay and hotkeys only "
-                                "(pick a monitor under Options to use one as a bar)")
+            from .monitors import describe
+            return None, None, (f"no Xeneon Edge among the monitors ({describe(app.screens())}): the "
+                                "overlay and hotkeys only. It shows by itself once the Edge is "
+                                "connected; or pick a monitor under Options to use one as a bar")
         p = place(sc, rotation_for(sc, rot_setting), "center", "black", edge=True)
         return p, None, f"Xeneon Edge on {sc.name()} ({sc.model() or '?'}), turned {p.rotation}°"
     sc = screen_named(app, d)

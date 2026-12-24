@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox,
                                QTabWidget, QTimeEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
                                QWidget)
 
-from . import winplace
+from . import monitors, winplace
 from . import gamesetup, hotkeys, keynames, night, paths, settings as settings_mod
 from . import platform as plat
 from .commands import BY_ID, COMMANDS, defaults
@@ -504,7 +504,35 @@ class ControlWindow(QMainWindow):
             f"{pl['shard']} on the shard, {pl['server']} on your server "
             f"({QTime.currentTime().addSecs(int(pl['at'] - time.time())).toString('HH:mm')})")
 
+    def _fill_displays(self, choice):
+        """The places for the pages: the monitors connected now, and the rest."""
+        box = self.opt["display"]
+        self.displays_for = self._screens_now()
+        box.blockSignals(True)
+        box.clear()
+        box.addItem("Automatic: the Xeneon Edge when connected, else none", "auto")
+        for name, text in self.displays_for:
+            box.addItem(text, name)
+        box.addItem("In a window (to try it)", "window")
+        box.addItem("None: the overlay and hotkeys only", "off")
+        if box.findData(choice) < 0:             # a monitor that isn't connected now
+            box.addItem(f"Bar on {choice} (not connected)", choice)
+        box.setCurrentIndex(box.findData(choice))
+        box.blockSignals(False)
+
+    def _screens_now(self):
+        out = []
+        for sc in self.app.qapp.screens():
+            long, short, _ = monitors.pixels(sc)
+            wide = sc.geometry().width() >= sc.geometry().height()
+            w, h = (long, short) if wide else (short, long)
+            out.append((sc.name(), f"Bar on {sc.name()}  {sc.manufacturer()} {sc.model()}  {w:.0f}x{h:.0f}"
+                        + ("  (primary)" if sc == self.app.qapp.primaryScreen() else "")))
+        return out
+
     def _refresh(self):
+        if self._screens_now() != self.displays_for and not self.opt["display"].view().isVisible():
+            self._fill_displays(self.opt["display"].currentData())
         self._refresh_hud()
         a = self.app
         s = a.state.snapshot()
@@ -777,21 +805,7 @@ class ControlWindow(QMainWindow):
         edge.addRow(check("edge_on", "Enable (off: only the HUD over the game and the "
                                      "hotkeys)"))
         self.opt["display"] = QComboBox()
-        self.opt["display"].addItem("Automatic: the Xeneon Edge when connected, else none", "auto")
-        for sc in self.app.qapp.screens():
-            g2 = sc.geometry()
-            k = sc.devicePixelRatio()
-            self.opt["display"].addItem(
-                f"Bar on {sc.name()}  {sc.manufacturer()} {sc.model()}  "
-                f"{round(g2.width() * k)}x{round(g2.height() * k)}"
-                + ("  (primary)" if sc == self.app.qapp.primaryScreen() else ""), sc.name())
-        self.opt["display"].addItem("In a window (to try it)", "window")
-        self.opt["display"].addItem("None: the overlay and hotkeys only", "off")
-        i = self.opt["display"].findData(s["display"])
-        if i < 0:                       # a monitor that isn't connected now
-            self.opt["display"].addItem(f"Bar on {s['display']} (not connected)", s["display"])
-            i = self.opt["display"].count() - 1
-        self.opt["display"].setCurrentIndex(i)
+        self._fill_displays(s["display"])
         edge.addRow("Show it on", self.opt["display"])
         self.opt["bar_size"] = QComboBox()
         for v, text in (("auto", "Automatic (half of a very wide monitor, else all)"),
