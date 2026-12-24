@@ -10,12 +10,14 @@
 - Starting the game: the LUG launch script with the telemetry settings in
   its environment.
 """
+import json
 import logging
 import os
 import re
 import select
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -694,6 +696,38 @@ def save_window(title):
     for key, value in (("position", f"{rect[0]},{rect[1]}"), ("size", f"{rect[2]},{rect[3]}")):
         if _rule_read(rule, key) != value:
             _run("kwriteconfig6", "--file", "kwinrulesrc", "--group", rule, "--key", key, value)
+
+
+# Our window `title`, above the others (or an ordinary one again): KWin runs this
+# once. Its own switch, so nothing is left in the desktop's settings.
+ABOVE = """for (const w of workspace.stackingOrder) {
+    if (w.caption === %s && String(w.resourceClass).toLowerCase() === "staredge") {
+        w.keepAbove = %s;
+        if (w.keepAbove) {
+            workspace.raiseWindow(w);
+            // a full screen window in use is above all: only ours gives up the focus, not the game
+            const a = workspace.activeWindow;
+            if (a && a.caption === "StarEdge: Xeneon Edge") workspace.activeWindow = w;
+        }
+    }
+}
+"""
+
+
+def keep_above(title, on):
+    if not _kde_touch():
+        return
+    dbus = ("dbus-send", "--session", "--print-reply=literal", "--dest=org.kde.KWin")
+    name = f"staredge-above-{os.getpid()}"
+    with tempfile.NamedTemporaryFile("w", suffix=".js") as f:
+        f.write(ABOVE % (json.dumps(title), json.dumps(bool(on))))
+        f.flush()
+        n = _run(*dbus, "/Scripting", "org.kde.kwin.Scripting.loadScript",
+                 f"string:{f.name}", f"string:{name}").split()[-1]
+        try:
+            _run(*dbus, f"/Scripting/Script{n}", "org.kde.kwin.Script.run")
+        finally:
+            _run(*dbus, "/Scripting", "org.kde.kwin.Scripting.unloadScript", f"string:{name}")
 
 
 def remember_window(title, size, at, edge):
