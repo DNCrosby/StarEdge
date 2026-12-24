@@ -58,6 +58,11 @@ on `windows11`.
 
 - Clicks go through the panels. They follow the game window and hide when it
   isn't running. Play in borderless windowed mode, not exclusive fullscreen.
+- **Joining a server:** the server panel counts the time and names the step.
+  After 2½ minutes it says it's slow; after 5 it says you may be **shard locked**
+  (your character is still held by the shard you were last on) and lists what
+  helps, in order. After an error it shows the code, and what to do for the ones
+  it knows. The advice is players', not CIG's (`staredge/joinwatch.py`).
 - **Ctrl+8** swaps the panels' sides.
 - The scan panel needs OCR (optional). The signatures are community values in
   `staredge/scanhud.py`: check them after a patch. A number that isn't a known
@@ -103,7 +108,7 @@ fifth button, HUD, is always there.
 
 | On foot | |
 |---|---|
-| **LOADOUT**: weapons, magazines, medpens, armour | ![LOADOUT](docs/edge_loadout.png) |
+| **LOADOUT**: weapons, magazines, medpens, armour, each with a picture made from the game's own model | ![LOADOUT](docs/edge_loadout.png) |
 | **PLACE**: where you are, what's here, your map | ![PLACE](docs/edge_place.png) |
 | **VITALS**: health, O₂, food, water, heart, money | ![VITALS](docs/edge_vitals.png) |
 | **MARKET**: the UEX cargo market | ![MARKET](docs/edge_market.png) |
@@ -137,6 +142,9 @@ fifth button, HUD, is always there.
   in the middle, turned 0, 90, 180 or 270°. The rest is left to the desktop or
   blacked out (`staredge/bar.py`). With neither, the HUD and hotkeys still
   work.
+  The Edge is found by itself, also when you plug it in or wake it later.
+- **StarEdge's own window** stays above the pages when it's on their screen,
+  and opens on another monitor when you have one.
 - **KDE Plasma on Wayland** can send the Edge's touches to another monitor
   (its touch panel and screen report different sizes), so StarEdge sets the
   panel's screen when it starts. KDE also gives the focus to the window you
@@ -319,6 +327,7 @@ night lighting, maps, OCR regions) and caches, if there are any.
 | `telemetry.py`, `protos.py`, `state.py`, `situation.py`, `demo.py` | telemetry |
 | `gamelog.py`, `missions.py`, `plan.py`, `starmap.py`, `contractinfo.py`, `loadout.py` | Game.log, contracts and the route |
 | `uex.py`, `fleet.py`, `items.py`, `wiki.py` | UEX and the wiki |
+| `gamemodels.py`, `itemart.py` | Pictures of your gear: from the models in the game's `Data.p4k` (only read), or drawings |
 | `ocr.py`, `contractshot.py`, `screen.py`, `qtlog.py` | OCR, contract payouts off the screen, the game window, the jump log |
 | `gamesetup.py`, `settings.py`, `paths.py` | setup checks, options, folders |
 | `platform/` | the OS backend (per branch) |

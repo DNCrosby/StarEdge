@@ -44,7 +44,7 @@ from .gamelog import LogExtras, LogFollower
 from .paths import AutoChannel, game_log
 from .plan import money
 from .starmap import LOCAL_HOP_MIN
-from . import region, scanhud, serverhud
+from . import joinwatch, region, scanhud, serverhud
 
 CORNERS = ("top-right", "top-left", "bottom-right", "bottom-left")
 APP_GONE_S = 20
@@ -61,7 +61,6 @@ MUTED = (139, 148, 158)
 BLUE = (88, 166, 255)
 GREEN = (63, 185, 80)
 ORANGE = (240, 136, 62)
-TEAL = (57, 197, 207)
 AMBER = (210, 153, 34)
 RED = (248, 81, 73)
 GREY = (110, 118, 129)
@@ -85,8 +84,9 @@ def build(extras, always=False, focus=None):
 # ---- drawing (Qt imported lazily: the module loads without a display) --------
 def _qt():
     from PySide6.QtCore import QPointF, QRectF, Qt
-    from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
+    from PySide6.QtGui import QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPen, QPolygonF
     return dict(QPointF=QPointF, QRectF=QRectF, Qt=Qt, QColor=QColor, QFont=QFont,
+                QLinearGradient=QLinearGradient, QPolygonF=QPolygonF,
                 QFontMetricsF=QFontMetricsF, QPainter=QPainter, QPen=QPen)
 
 
@@ -545,8 +545,10 @@ class ServerPainter(Painter):
     packet loss with the last few minutes as graphs, then server frame
     times, hitches, the client's frame times, VRAM and bandwidth."""
 
-    def spark(self, p, x, y, w, h, values, rgb, floor=0.0, ceil=None, limit=None):
-        """A line graph of `values` (None: gaps), newest at the right."""
+    def spark(self, p, x, y, w, h, values, color, floor=0.0, ceil=None, limit=None, levels=()):
+        """A line graph of `values` (None: gaps), newest at the right. Each
+        stretch has the colour its values had (`color`: value -> colour, which
+        changes at `levels`), fading out below the line."""
         QPointF = self.q["QPointF"]
         self.rrect(p, x, y, w, h, 4, fill=self.color(TEXT, 10))
         vals = [v for v in values if v is not None]
@@ -557,20 +559,72 @@ class ServerPainter(Painter):
 
         def pt(i, v):
             return QPointF(x + w * i / (n - 1), y + h - h * (min(v, top) - floor) / (top - floor))
+        runs = []                        # [colour, points]: split where a level is crossed
+        for i in range(1, len(values)):
+            a, b = values[i - 1], values[i]
+            if a is None or b is None:
+                continue
+            cuts = sorted((lv - a) / (b - a) for lv in levels if min(a, b) < lv < max(a, b))
+            for t0, t1 in zip([0.0, *cuts], [*cuts, 1.0]):
+                # a stretch that ends at a level belongs to the side it's on
+                rgb = color(a + (b - a) * (t0 + t1) / 2)
+                p0, p1 = (pt(i - 1 + t, a + (b - a) * t) for t in (t0, t1))
+                if runs and runs[-1][0] == rgb and runs[-1][1][-1] == p0:
+                    runs[-1][1].append(p1)
+                else:
+                    runs.append([rgb, [p0, p1]])
+        QPolygonF, QLinearGradient = self.q["QPolygonF"], self.q["QLinearGradient"]
+        base = y + h
+        p.save()
+        p.setRenderHint(self.q["QPainter"].Antialiasing, False)
+        p.setPen(self.q["Qt"].NoPen)
+        for rgb, pts in runs:
+            fade = QLinearGradient(0, min(q.y() for q in pts), 0, base)
+            fade.setColorAt(0, self.color(rgb, 105))
+            fade.setColorAt(1, self.color(rgb, 0))
+            p.setBrush(fade)
+            p.drawPolygon(QPolygonF([QPointF(pts[0].x(), base), *pts, QPointF(pts[-1].x(), base)]))
+        p.restore()
         if limit is not None:
             ly = y + h - h * (limit - floor) / (top - floor)
             self.line(p, x, ly, x + w, ly, AMBER, a=90, dashed=True)
-        pen = self.q["QPen"](self.color(rgb, 230), 1.6 * self.k)
-        p.setPen(pen)
-        prev = None
-        for i, v in enumerate(values):
-            if v is None:
-                prev = None
-                continue
-            cur = pt(i, v)
-            if prev is not None:
-                p.drawLine(prev, cur)
-            prev = cur
+        p.setBrush(self.q["Qt"].NoBrush)
+        for rgb, pts in runs:
+            p.setPen(self.q["QPen"](self.color(rgb, 235), 1.6 * self.k))
+            p.drawPolyline(QPolygonF(pts))
+
+    def join(self, p, j, x0, x1, y):
+        """A join under way, or why it failed (joinwatch.py), and what helps."""
+        k, inner = self.k, x1 - x0
+        rgb = {"joining": BLUE, "lock": RED}.get(j["level"], AMBER)
+        if j["level"] != "error":
+            self.text(p, x1, y, joinwatch.clock(j["secs"]), 13, rgb, bold=True, right=True)
+        self.text(p, x0, y + 1 * k, j["title"], 11, rgb, bold=True)
+        y += 21 * k
+        for line in self.wrap(j["detail"], 8.2, inner):
+            self.text(p, x0, y, line, 8.2, TEXT)
+            y += 15 * k
+        if j.get("progress") is not None:
+            y += 3 * k
+            self.rrect(p, x0, y, inner, 6 * k, 3, fill=self.color(rgb, 45))
+            if j["progress"] > 0:
+                self.rrect(p, x0, y, max(6 * k, inner * j["progress"]), 6 * k, 3, fill=self.color(rgb))
+            y += 13 * k
+        if j["shard"]:
+            d = dict(region.details(j["shard"]))
+            where = " · ".join(filter(None, (d.get("region"), d.get("shard") and f"shard {d['shard']}")))
+            self.text(p, x0, y, self.elide(where, 8.0, inner), 8.0, MUTED)
+            y += 16 * k
+        many = len(j["steps"]) > 1
+        dx = 15 * k if many else 0
+        for n, step in enumerate(j["steps"], 1):
+            y += 3 * k
+            if many:
+                self.text(p, x0, y, f"{n}.", 8.2, rgb, bold=True)
+            for line in self.wrap(step, 8.2, inner - dx, max_lines=5):
+                self.text(p, x0 + dx, y, line, 8.2, TEXT)
+                y += 14 * k
+        return y + 6 * k
 
     def row(self, p, x0, x1, y, label, value, rgb=TEXT):
         self.text(p, x0, y, label, 7.6, MUTED, bold=True, spacing=0.6)
@@ -598,6 +652,11 @@ class ServerPainter(Painter):
             if where:
                 self.pill(p, x1 - self.pill_width(where, False), y - 1 * k, where, BLUE)
         y += 30 * k
+
+        if m.get("join"):
+            y = self.join(p, m["join"], x0, x1, y)
+            if sfps is None:
+                return y + pad - 8 * k
 
         if not m.get("connected", sfps is not None):
             self.text(p, x0, y, "not on a server", 8.5, MUTED)
@@ -641,8 +700,9 @@ class ServerPainter(Painter):
 
         # the last few minutes
         mins = max(1, round(len(hist.get("server_fps") or []) / 60))
-        for key, label, rgb, limit in (("server_fps", "SERVER FPS", server_fps_color(sfps), 10),
-                                       ("ping_ms", "PING", ping_color(ping), 200)):
+        for key, label, color, limit, levels in (
+                ("server_fps", "SERVER FPS", server_fps_color, 10, (10, 20)),
+                ("ping_ms", "PING", ping_color, 200, (100, 200))):
             vals = hist.get(key) or []
             self.text(p, x0, y, label, 7.0, MUTED, bold=True, spacing=0.6)
             got = [v for v in vals if v is not None]
@@ -650,7 +710,7 @@ class ServerPainter(Painter):
                 self.text(p, x1, y, f"{min(got):.0f}–{max(got):.0f} · last {mins} min", 7.0, MUTED,
                           right=True)
             y += 13 * k
-            self.spark(p, x0, y, inner, 30 * k, vals, rgb, limit=limit)
+            self.spark(p, x0, y, inner, 30 * k, vals, color, limit=limit, levels=levels)
             y += 36 * k
 
         # details
@@ -691,7 +751,7 @@ class ServerPainter(Painter):
         bin_, bout = now.get("in_bps"), now.get("out_bps")
         if bin_ or bout:
             self.row(p, x0, x1, y, "NETWORK",
-                     f"in {(bin_ or 0) / 1000:.0f} - out {(bout or 0) / 1000:.0f} kbit/s", TEAL)
+                     f"in {(bin_ or 0) / 1000:.0f} - out {(bout or 0) / 1000:.0f} kbit/s")
             y += 15 * k
         for what, value in region.details(now.get("shard")):       # which server this is
             label, rgb = {"region": ("REGION", BLUE), "release": ("RELEASE", GREEN),

@@ -1,5 +1,14 @@
 Star Citizen telemetry on the Corsair Xeneon Edge or any monitor, with an overlay over the game, run from hotkeys.
 
+**New in 0.3.3**
+- **The Xeneon Edge is found more reliably,** above all on Windows: with any display scaling, by its hardware ID when Windows gives no name, and also when you plug it in or wake it after StarEdge started. If it isn't found, the Status tab lists the monitors StarEdge sees; please include that line in a report.
+- **StarEdge's own window no longer hides behind the Edge's pages** when both are on the same screen. On Linux with Wayland this needs KDE.
+- **Pictures of your loadout,** drawn from the game's own 3D models on your PC. The first set takes about half a minute.
+- **Help when you're shard locked** or can't join: what is going on and what you can do about it.
+- **Server panel:** a progress bar while you load in, and graph lines that keep their green, orange or red so you can see how it went.
+- The altitude wheel runs up to 40,000 within 1.5 seconds when the reading ends.
+- Fixed: the medpen count left out pens in the oxygen pen slots, and gear from your last life stayed in the list.
+
 **New in 0.3.2**
 - **Where your server is:** US, EU, ASIA or AUS in the server panel's header, and with the place (such as Virginia) on the Edge's HUD page. It shows as soon as you're on a server, without OCR.
 - **Which server it is,** at the bottom of the server panel: region, live or PTU, game build and shard number, each in its own color.

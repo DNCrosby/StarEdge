@@ -6,7 +6,8 @@ where its windows are: there the size is kept here, and the platform backend
 asks the desktop to remember the place (remember_window before it's shown,
 save_window while it's open).
 
-A window never comes back on the Xeneon Edge, under the Edge's own pages.
+A window never comes back under the Edge's own pages, on the Edge or on another
+monitor, when there's another one to put it on.
 """
 import base64
 import json
@@ -19,6 +20,7 @@ from .paths import STATE_DIR
 
 log = logging.getLogger(__name__)
 FILE = STATE_DIR / "windows.json"
+pages = None            # (screen name, rectangle) of the Edge's pages while they show (app.py)
 ASK_S = 30              # Wayland: ask the desktop where a window is this often, and on closing
 
 
@@ -32,9 +34,13 @@ def _load():
 
 def home(app, size):
     """(x, y) that centres a window of this size on the main monitor (not the
-    Edge), and the Edge's rectangle or None."""
+    one with the pages), and the rectangle to keep clear of, or None."""
     from .bar import find_edge
     edge = find_edge(app)
+    taken = edge.geometry() if edge is not None else None
+    if pages is not None:
+        edge = next((s for s in app.screens() if s.name() == pages[0]), edge)
+        taken = pages[1]
     screens = [s for s in app.screens() if s is not edge] or app.screens()
     main = app.primaryScreen()
     if main not in screens:
@@ -42,7 +48,7 @@ def home(app, size):
     g = main.availableGeometry()
     at = (g.x() + max(0, (g.width() - size.width()) // 2),
           g.y() + max(0, (g.height() - size.height()) // 2))
-    return at, edge.geometry() if edge is not None and len(app.screens()) > 1 else None
+    return at, taken if len(app.screens()) > 1 else None
 
 
 def restore(win, name, app):

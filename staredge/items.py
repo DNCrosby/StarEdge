@@ -14,6 +14,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+from . import gamemodels
 from .paths import CACHE_DIR
 
 log = logging.getLogger(__name__)
@@ -34,6 +36,7 @@ def tidy(cls):
 class Items:
     def __init__(self, enabled=True, cache=CACHE_FILE):
         self.enabled, self.cache = enabled, cache
+        gamemodels.current.folder = cache.parent / "item_art"
         self._lock = threading.Lock()
         self._known = {}        # class -> {"name", "capacity"} or None (not found)
         self._asked = set()

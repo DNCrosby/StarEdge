@@ -44,7 +44,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from . import edgectl, night, sound, winplace
+from . import edgectl, monitors, night, sound, winplace
 from .ledfont import led_elide, led_text, led_width
 from . import fleet as fleetmod
 
@@ -179,6 +179,28 @@ class Smooth:
         return self.v
 
 
+class WheelRoll(Smooth):
+    """Where an altimeter wheel sits: eased to the reading, and with none (the
+    flag drops) run up to its top, all the way there in PEG_S."""
+
+    PEG_S = 1.5
+
+    def __init__(self, top, tau=0.5):
+        super().__init__(tau)
+        self.top = top
+        self._from = None              # (where it was, seconds since) while pegging
+
+    def step(self, reading, dt, on=True):
+        if reading is not None or not on or self.v is None:
+            self._from = None
+            return super().step((self.top if reading is None else reading) if on else None, dt)
+        start, t = self._from or (self.v, 0.0)
+        t = min(self.PEG_S, t + dt)
+        self._from = (start, t)
+        self.v = self.top - (self.top - start) * (1 - t / self.PEG_S) ** 2
+        return self.v
+
+
 class FlagSwing:
     """A gyro flag on its wire: 1 swung down into the window, 0 up out of it.
     A lightly damped spring, so it drops in with a small bounce and swings
@@ -242,8 +264,8 @@ class View:
         self.ralt = Smooth()
         self.alt_flag = FlagSwing()      # the altimeter wheels' gyro flags
         self.ralt_flag = FlagSwing()
-        self.alt_wheel = Smooth(0.5)     # where the altimeter wheels sit: the reading,
-        self.ralt_wheel = Smooth(0.5)    # or pegged at the top with none (they roll between)
+        self.alt_wheel = WheelRoll(BARO_LIMITS[1])   # where the altimeter wheels sit: the
+        self.ralt_wheel = WheelRoll(ALT_LIMITS[1])   # reading, or pegged at the top with none
         self.vsi = Smooth()
         self.g = Smooth()
         self.hit_at = -1e9             # last shield / hull hit (monotonic s)
@@ -332,10 +354,8 @@ class View:
         self.fpa.step(s.flight_path_angle if veh else None, dt)
         ralt = s.radar_altitude if veh else None
         self.ralt.step(ralt if ralt is None or ralt <= ALT_LIMITS[1] else None, dt)
-        self.alt_wheel.step(None if not veh else BARO_LIMITS[1] if self.alt.v is None
-                            else self.alt.v, dt)
-        self.ralt_wheel.step(None if not veh else ALT_LIMITS[1] if self.ralt.v is None
-                             else self.ralt.v, dt)
+        self.alt_wheel.step(self.alt.v, dt, veh)
+        self.ralt_wheel.step(self.ralt.v, dt, veh)
         self.alt_flag.step(self.alt.v is None, "ALT", dt)
         self.ralt_flag.step(self.ralt.v is None, "RA", dt)
         self.ground.step(None if ralt is None
@@ -3065,14 +3085,7 @@ def find_screen(app, name=None):
             if sc.name() == name or name.lower() in (sc.model() or "").lower():
                 return sc
         return None
-    for sc in screens:
-        if "xeneon" in f"{sc.manufacturer()} {sc.model()} {sc.name()}".lower():
-            return sc
-    for sc in screens:      # model names aren't always reported (some Wayland setups)
-        g, k = sc.size(), sc.devicePixelRatio()     # Windows scaling: logical size
-        if (round(g.width() * k), round(g.height() * k)) in ((2560, 720), (720, 2560)):
-            return sc
-    return None
+    return monitors.find_edge(screens)
 
 
 class EdgeWindow(QWidget):
@@ -3084,6 +3097,7 @@ class EdgeWindow(QWidget):
     def __init__(self, state, placement=None, uex=None, catalog=None, items=None,
                  windowed=False, screen=None, rail="off"):
         self.pl = placement
+        self.touched = None                # called after a touch (stacking.py)
         windowed = windowed or placement is None
         flags = (Qt.Window if windowed else
                  Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowStaysOnTopHint)
@@ -3178,6 +3192,8 @@ class EdgeWindow(QWidget):
     def mouseReleaseEvent(self, ev):
         self.view.release()
         self.tick()
+        if self.touched is not None:
+            self.touched()
         ev.accept()
 
     def closeEvent(self, ev):
