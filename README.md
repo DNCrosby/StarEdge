@@ -52,7 +52,7 @@ on `windows11`.
 
 | Panel | Hotkey | Shows |
 |---|---|---|
-| **Server health** | Ctrl+; | server FPS, ping and packet loss with their last minutes, players on the shard and server, frame times, your PC's FPS and VRAM |
+| **Server health** | Ctrl+; | server FPS, ping and packet loss with their last minutes, the server's region (US, EU, ASIA, AUS), players on the shard and server, frame times, your PC's FPS and VRAM, and which server it is: region, live or PTU, game build, shard |
 | **Contract route** | Ctrl+' | your open contracts as one route: where to load and drop what, time, payout, aUEC per hour. Ctrl+. steps through each contract's objectives |
 | **Scan signature** | Ctrl+\ | in scan, mining and salvage mode, what the signature you aim at is (17,925 = 5 × Gold), what it sells for and the last few seen |
 
