@@ -652,3 +652,42 @@ def setup_checks(settings):
                 "Nerd Font installed (overlay icons)" if find_nerd_font() else
                 "no Nerd Font: the overlay shows text without icons (optional)"))
     return out
+
+
+# ---- whether the Edge's pages show where they should --------------------------------
+SWP_NOMOVE = 0x2
+GA_ROOT = 2
+user32.WindowFromPoint.restype = wintypes.HWND
+user32.WindowFromPoint.argtypes = [POINT]
+user32.GetAncestor.restype = wintypes.HWND
+user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+
+
+def check_place(widget, screen, fix=True):
+    """What's wrong with a window that should fill `screen` in front of
+    everything ("" when nothing is), put right with `fix`."""
+    hwnd = int(widget.winId())
+    m, r = _monitor_rect(screen), RECT()
+    if not user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(r)):
+        return ""
+    if (r.left, r.top, r.right, r.bottom) != (m.left, m.top, m.right, m.bottom):
+        if fix:
+            user32.SetWindowPos(hwnd, HWND_TOPMOST, m.left, m.top, m.right - m.left,
+                                m.bottom - m.top, SWP_NOACTIVATE)
+        return (f"at {r.left}, {r.top}, {r.right - r.left}x{r.bottom - r.top} instead of "
+                f"{m.left}, {m.top}, {m.right - m.left}x{m.bottom - m.top}")
+    w, h = m.right - m.left, m.bottom - m.top
+    for fx, fy in ((.5, .5), (.2, .5), (.8, .5)):
+        top = user32.WindowFromPoint(POINT(m.left + int(w * fx), m.top + int(h * fy)))
+        top = user32.GetAncestor(top, GA_ROOT) if top else None
+        if not top or top == hwnd:
+            continue
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(wintypes.HWND(top), ctypes.byref(pid))
+        if pid.value == os.getpid():            # StarEdge's own window
+            continue
+        if fix:
+            user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+        return f"covered by {Path(_image_path(pid.value)).name or 'another program'}"
+    return ""

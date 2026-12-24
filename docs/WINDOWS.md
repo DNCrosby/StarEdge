@@ -107,6 +107,11 @@ physical pixels. With iCUE installed the Edge may run iCUE's widgets: set
 it up as an ordinary extended display in Windows (Settings > System >
 Display) for StarEdge to use it.
 
+StarEdge checks every few seconds that the pages really fill the Edge, and
+puts them right when Windows opened them on another monitor or another program
+covers them. If that program keeps coming back, StarEdge gives up after a few
+times and the Status tab names it.
+
 Any other monitor can carry the bar (see the README). With *Keep the
 desktop for other windows* and the bar docked to an edge, it registers as an
 AppBar, like the taskbar: maximized windows stop at it. *Black out the
