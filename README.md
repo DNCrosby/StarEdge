@@ -158,6 +158,12 @@ fifth button, HUD, is always there.
   panel's screen when it starts. KDE also gives the focus to the window you
   touch, away from the game: press **Set up touch on the Edge** on the Status
   tab once, which adds a window rule.
+- **Windows** sends the Edge's touches to the main monitor until it knows
+  which screen the touch panel belongs to. StarEdge offers to set that the
+  first time it finds no such setting, and never asks again. Windows asks for
+  administrator rights for this one step.
+- **Touch inputs from monitor** (Options > Secondary Monitor) changes which
+  monitor the touches belong to, at once, on Windows and KDE.
 - **Toasts:** every hotkey says what it did across the bottom of the Edge
   for a moment ("SERVER PANEL ON", "HAUL WITH CATERPILLAR · 3 of 7").
 - Night lighting, the quantum jump log, OCR (optional) and the UEX market

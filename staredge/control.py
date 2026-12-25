@@ -522,6 +522,27 @@ class ControlWindow(QMainWindow):
         box.setCurrentIndex(box.findData(choice))
         box.blockSignals(False)
 
+    def _fill_touch(self):
+        """The monitors the touch panel can belong to. Applies at once, so it
+        isn't one of self.opt."""
+        box, choice = self.touch_from, self.app.settings["touch_from"]
+        found = monitors.find_edge(self.app.qapp.screens())
+        box.clear()
+        box.addItem("Automatic: the Xeneon Edge, else the monitor with the pages"
+                    + (f"  (now: {found.model() or found.name()})" if found else ""), "auto")
+        for name, text in self._screens_now():
+            box.addItem(text.removeprefix("Bar on "), name)
+        if box.findData(choice) < 0:
+            box.addItem(f"{choice} (not connected)", choice)
+        box.setCurrentIndex(box.findData(choice))
+
+    def _pick_touch(self):
+        from . import bar
+        again = bar.touch_from == self.touch_from.currentData()
+        bar.touch_from = self.touch_from.currentData()
+        self._keep("touch_from", bar.touch_from)
+        self._run_action("Touch inputs", lambda: plat.set_touch_screen(again))
+
     def _screens_now(self):
         out = []
         edge = monitors.find_edge(self.app.qapp.screens())
@@ -537,6 +558,8 @@ class ControlWindow(QMainWindow):
     def _refresh(self):
         if self._screens_now() != self.displays_for and not self.opt["display"].view().isVisible():
             self._fill_displays(self.opt["display"].currentData())
+            if self.touch_from is not None:
+                self._fill_touch()
         self._refresh_hud()
         a = self.app
         s = a.state.snapshot()
@@ -595,6 +618,27 @@ class ControlWindow(QMainWindow):
             gamesetup.launch()
         except Exception as e:
             QMessageBox.warning(self, "Launch Star Citizen", str(e))
+
+    def offer_touch(self):
+        """Windows sends the Edge's touches to another monitor until the two are
+        paired: offer it on the first start without that setting, then never again."""
+        if self.app.args.demo or not self.isVisible() or self.app.edge is None:
+            return
+        try:
+            key = plat.touch_offer()
+        except Exception as e:
+            log.warning("touch: can't tell where the touches go: %s", e)
+            return
+        if not key or self.app.settings["touch_asked"] == key:
+            return
+        self._keep("touch_asked", key)
+        if QMessageBox.question(
+                self, "Touch on the Edge",
+                "Windows hasn't been told that the Edge's touch panel belongs to the Edge's screen, so "
+                "touches can land on another monitor.\n\nPair them now? Windows asks for "
+                "administrator rights. You can change this later under Options > Secondary Monitor > "
+                "Touch inputs from monitor.") == QMessageBox.Yes:
+            self._run_action("Touch inputs", plat.set_touch_screen)
 
     def _run_action(self, label, fn):
         try:
@@ -845,6 +889,12 @@ class ControlWindow(QMainWindow):
         self.opt["touch_buttons"].setCurrentIndex(
             max(0, self.opt["touch_buttons"].findData(s["touch_buttons"])))
         edge.addRow("Touch buttons for the pages", self.opt["touch_buttons"])
+        self.touch_from = None
+        if plat.can_set_touch():
+            self.touch_from = QComboBox()
+            self._fill_touch()
+            self.touch_from.activated.connect(self._pick_touch)      # the same one again: try again
+            edge.addRow("Touch inputs from monitor", self.touch_from)
         self.bar_note = _label("", muted=True)
         edge.addRow("", self.bar_note)
         for key in ("display", "bar_size", "bar_rotation", "bar_dock", "bar_background"):
