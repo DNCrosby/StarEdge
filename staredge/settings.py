@@ -7,8 +7,8 @@ files (hotkeys.json, night.json).
 """
 import json
 import logging
-import os
 
+from . import files
 from .paths import SETTINGS_FILE
 
 log = logging.getLogger(__name__)
@@ -52,7 +52,7 @@ DEFAULTS = {
 def load():
     out = dict(DEFAULTS)
     try:
-        data = json.loads(SETTINGS_FILE.read_text())
+        data = json.loads(files.read(SETTINGS_FILE))
     except FileNotFoundError:
         return out
     except (OSError, ValueError) as e:
@@ -86,7 +86,4 @@ def load():
 
 def save(values):
     data = {k: values[k] for k in DEFAULTS if k in values}
-    SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = SETTINGS_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n")
-    os.replace(tmp, SETTINGS_FILE)
+    files.write(SETTINGS_FILE, json.dumps(data, indent=2) + "\n")

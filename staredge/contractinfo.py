@@ -16,12 +16,12 @@ localization mod rewrites, e.g.
 """
 import json
 import logging
-import os
 import re
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from . import files
 from .paths import CACHE_DIR
 
 log = logging.getLogger(__name__)
@@ -49,16 +49,13 @@ class ContractInfo:
 
     def _load(self):
         try:
-            self._data = json.loads(self.path.read_text())
+            self._data = json.loads(files.read(self.path))
         except (OSError, ValueError):
             self._data = {}
 
     def _save(self):
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self._data, indent=1))
-            tmp.replace(self.path)
+            files.write(self.path, json.dumps(self._data, indent=1))
         except OSError as e:
             log.warning("can't write %s: %s", self.path, e)
 

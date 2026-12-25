@@ -25,11 +25,11 @@ and tune the reading.
 import difflib
 import json
 import logging
-import os
 import re
 import threading
 import time
 
+from . import files
 from .gamelog import line_time
 from .paths import STATE_DIR
 
@@ -346,7 +346,7 @@ def middle(img):
 
 def load(path=FILE):
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(files.read(path))
     except (OSError, ValueError):
         return {}
     for d in data.values():                  # 0.3.0's first readings kept a bullet: "... Point. D"
@@ -463,10 +463,7 @@ class ContractShot:
             with _lock:
                 data = load()
                 data[mid] = dict(best, title=title, at=time.time())
-                STATE_DIR.mkdir(parents=True, exist_ok=True)
-                tmp = FILE.with_suffix(".tmp")
-                tmp.write_text(json.dumps(data))
-                os.replace(tmp, FILE)
+                files.write(FILE, json.dumps(data))
         except Exception:
             log.exception("contract %s: reading the screen failed", mid)
 

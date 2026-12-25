@@ -20,6 +20,7 @@ import threading
 import time
 from datetime import datetime
 
+from . import files
 from .paths import CONFIG_DIR
 
 log = logging.getLogger(__name__)
@@ -71,7 +72,7 @@ def load():
             data = {}
             if mtime is not None:
                 try:
-                    data = json.loads(FILE.read_text())
+                    data = json.loads(files.read(FILE))
                 except (OSError, ValueError) as e:
                     log.warning("night: can't read %s (%s); night lighting off", FILE, e)
                     data = {"mode": "off"}
@@ -81,11 +82,8 @@ def load():
 
 def save(settings):
     """Write the settings (StarEdge's options); the Edge picks them up by itself."""
-    FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = FILE.with_suffix(".tmp")
     clean = _clean(settings)
-    tmp.write_text(json.dumps(clean, indent=2))
-    tmp.replace(FILE)
+    files.write(FILE, json.dumps(clean, indent=2))
     with _lock:                       # this process sees the change at once too
         _cache.update(settings=clean, mtime=FILE.stat().st_mtime,
                       checked=time.monotonic())

@@ -1,5 +1,8 @@
 Star Citizen telemetry on the Corsair Xeneon Edge or any monitor, with an overlay over the game, run from hotkeys.
 
+**New in 0.3.6**
+- **Fixed on Windows: "Access is denied" in the log** for `server_hud.json` and other files. StarEdge and its overlay sometimes used the same file at the same moment; it now tries again. Settings, hotkeys and your haul are saved the same safe way. StarEdge doesn't need to run as administrator.
+
 **New in 0.3.5**
 - **Windows: the pages stay on the Xeneon Edge.** StarEdge now checks that they really fill it, in front, and puts them right when Windows opened them on another monitor or another program covers them. If one keeps covering them, the Status tab names it.
 - **Picking the Edge by hand** under Options fills it; it used to get a bar half as wide.

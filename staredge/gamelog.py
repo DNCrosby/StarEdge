@@ -19,7 +19,7 @@ import collections
 import threading
 import time
 
-from . import gamemodels, joinwatch
+from . import files, gamemodels, joinwatch
 from .loadout import Loadout
 from .missions import MissionLog
 from .paths import STATE_DIR
@@ -167,7 +167,7 @@ class LogExtras:
 
     def _load_haul(self):
         try:
-            self.missions.restore(json.loads(self._haul[0].read_text())["missions"])
+            self.missions.restore(json.loads(files.read(self._haul[0]))["missions"])
         except FileNotFoundError:
             pass
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
@@ -193,10 +193,7 @@ class LogExtras:
         if now == before:
             return
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"at": time.time(), "missions": data}))
-            os.replace(tmp, path)
+            files.write(path, json.dumps({"at": time.time(), "missions": data}))
             self._haul = (path, write, now)
         except OSError as e:
             log.warning("can't write %s: %s", path, e)
