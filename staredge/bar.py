@@ -132,6 +132,21 @@ def find_edge(app):
     return find_screen(app)
 
 
+touch_from = "auto"          # settings' "touch_from" (app.py, control.py)
+
+
+def touch_edge(app):
+    """The screen the touch panel belongs to: the one picked under Options, else
+    the Edge, else the one its pages were put on by hand."""
+    from . import winplace
+    if touch_from != "auto":
+        return screen_named(app, touch_from)
+    sc = find_edge(app)
+    if sc is None and winplace.pages:
+        sc = next((s for s in app.screens() if s.name() == winplace.pages[0]), None)
+    return sc
+
+
 def is_edge(app, sc, size="auto"):
     """The Edge itself, picked by hand: filled as when it's found, unless a
     size was chosen for it."""

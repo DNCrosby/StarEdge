@@ -1,5 +1,10 @@
 Star Citizen telemetry on the Corsair Xeneon Edge or any monitor, with an overlay over the game, run from hotkeys.
 
+**New in 0.3.7**
+- **Windows: touches land on the Edge.** Windows sends them to the main monitor until it knows which screen the touch panel belongs to. StarEdge now offers to set that, once, the first time it finds no such setting. Windows asks for administrator rights for this one step.
+- **Touch inputs from monitor**, under Options > Secondary Monitor, changes it at any time (Windows, and KDE on Linux). Picking the same monitor again on Windows starts Windows' own touch setup.
+- The Status tab on Windows says whether touches go to the Edge.
+
 **New in 0.3.6**
 - **Fixed on Windows: "Access is denied" in the log** for `server_hud.json` and other files. StarEdge and its overlay sometimes used the same file at the same moment; it now tries again. Settings, hotkeys and your haul are saved the same safe way. StarEdge doesn't need to run as administrator.
 
