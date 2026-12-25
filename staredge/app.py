@@ -160,6 +160,7 @@ def self_command(*more):
     return [sys.executable, "-m", "staredge", *more]
 
 
+TOUCH_OFFER_MS = 4000           # the pages are up by then
 SCREENS_SETTLE_MS = 1500        # monitors come and go in several steps
 
 
@@ -512,6 +513,8 @@ def main(argv=None):
     if argv and argv[0] == "item-art":          # pictures from the game's models
         from . import gamemodels
         return gamemodels.main(argv[1:])
+    if argv and argv[0] == "pair-touch" and hasattr(plat, "pair_touch"):    # as administrator
+        return plat.pair_touch(argv[1:])
     if argv and argv[0] == "self-test":
         from . import selftest
         return selftest.main(argv[1:])
@@ -541,15 +544,20 @@ def main(argv=None):
     qapp.setWindowIcon(QIcon(str(PACKAGE_DIR / "icon.png")))
     load_fonts()
 
-    if hasattr(plat, "claim_touch"):
-        plat.claim_touch()
+    from . import bar
+    bar.touch_from = s["touch_from"]
     app = App(args, qapp)
+    if hasattr(plat, "claim_touch"):        # after the pages: they may be on a screen picked by hand
+        plat.claim_touch()
     from .control import ControlWindow
     win = ControlWindow(app)
     from .stacking import Above
     win.above = Above(win, app)
     if not (args.hidden or s["start_hidden"]):
         win.show()
+        if hasattr(plat, "touch_offer"):
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(TOUCH_OFFER_MS, win.offer_touch)
 
     import signal
     from PySide6.QtCore import QTimer

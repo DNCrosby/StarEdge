@@ -22,6 +22,8 @@ DEFAULTS = {
     "display": "auto",          # auto (the Xeneon Edge), a monitor's name (a bar), window, off
     "edge_on": True,            # off: no Edge display for now, only the overlay (edge.power)
     "touch_buttons": "left",    # the page buttons beside the page: left, right, off
+    "touch_from": "auto",       # the monitor touches come from: auto (the Edge), or its name
+    "touch_asked": "",          # Windows: the Edge's touch panel, once StarEdge offered to pair it
     "bar_rotation": "auto",     # auto, 0, 90, 180, 270 (degrees clockwise)
     "bar_dock": "bottom",       # bar.DOCKS: a side, a corner or center
     "bar_size": "auto",         # how much of the monitor's length: auto, 100, 75, 50, 33, 25 (%)
