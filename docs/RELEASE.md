@@ -1,5 +1,9 @@
 Star Citizen telemetry on the Corsair Xeneon Edge or any monitor, with an overlay over the game, run from hotkeys.
 
+**New in 0.3.8**
+- **Fixed on Windows: tapping the Edge threw the game's view down and to the right.** Windows also turned each touch into mouse input, which the game read as one huge mouse movement. StarEdge now takes the touches on its pages itself, so the mouse stays where it is.
+- When touches still land on another monitor after setting that up, StarEdge now says to unplug the Edge's USB cable and plug it in again.
+
 **New in 0.3.7**
 - **Windows: touches land on the Edge.** Windows sends them to the main monitor until it knows which screen the touch panel belongs to. StarEdge now offers to set that, once, the first time it finds no such setting. Windows asks for administrator rights for this one step.
 - **Touch inputs from monitor**, under Options > Secondary Monitor, changes it at any time (Windows, and KDE on Linux). Picking the same monitor again on Windows starts Windows' own touch setup.

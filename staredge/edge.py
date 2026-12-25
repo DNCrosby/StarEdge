@@ -48,6 +48,7 @@ from .starmap import gm_text
 from . import bigship, edgectl, monitors, night, sound, winplace
 from .ledfont import led_elide, led_text, led_width
 from . import fleet as fleetmod
+from . import platform as plat
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QFont, QGuiApplication, QImage, QLinearGradient,
@@ -3178,7 +3179,6 @@ class EdgeWindow(QWidget):
         elif placement.window == placement.screen.geometry():
             self.setGeometry(placement.window)
             self.showFullScreen()
-            from . import platform as plat
             if hasattr(plat, "check_place"):
                 self.placer = QTimer(self)
                 self.placer.timeout.connect(self.check_place)
@@ -3186,7 +3186,6 @@ class EdgeWindow(QWidget):
                 QTimer.singleShot(400, self, self.check_place)
         else:                       # a bar, the desktop kept round it
             self.setGeometry(placement.window)
-            from . import platform as plat
             if hasattr(plat, "reserve_bar") and placement.reserves:
                 try:      # before showing: window managers take panels as they map
                     self.reserved = plat.reserve_bar(self, placement.dock)
@@ -3199,7 +3198,6 @@ class EdgeWindow(QWidget):
         Another program's window there that stays on top too (iCUE's widgets)
         may come up later and cover them: come forward again, a few times,
         then only say so."""
-        from . import platform as plat
         try:
             found = plat.check_place(self, self.pl.screen, fix=self.fixes > 0)
         except Exception as e:
@@ -3247,40 +3245,68 @@ class EdgeWindow(QWidget):
 
     def _at(self, ev):
         """Where an event is, in design coordinates."""
+        return self._design(ev.position().x(), ev.position().y())
+
+    def _design(self, x, y):
         _tr, w, h = self._bar()
-        x, y = ev.position().x(), ev.position().y()
         if self.pl is not None:
             x, y = self.pl.to_bar(x, y)
         return to_design(w, h, x, y)
 
     def mousePressEvent(self, ev):
-        """A touch (Qt turns touches into mouse events): buttons on the board,
-        or the start of a drag."""
-        x, y = self._at(ev)
+        """A mouse click, or a touch that the system turns into one."""
+        self._press(*self._at(ev))
+        ev.accept()
+
+    def _press(self, x, y):
+        """Buttons on the board, or the start of a drag."""
         was = edgectl.mode(self.view.s)
         if 0 <= x <= W and 0 <= y <= H and self.view.press(x, y):
             self.tick()
         log.info("touch: at %d, %d on %s: %s -> %s", x, y, self.screen().name(), was, self.view.mode)
-        ev.accept()
 
     def mouseMoveEvent(self, ev):
-        if self.view.drag(self._at(ev)[0]):
-            self.update()
+        self._drag(self._at(ev)[0])
         ev.accept()
 
+    def _drag(self, x):
+        if self.view.drag(x):
+            self.update()
+
     def mouseReleaseEvent(self, ev):
+        self._release()
+        ev.accept()
+
+    def _release(self):
         self.view.release()
         self.tick()
         if self.touched is not None:
             self.touched()
-        ev.accept()
+
+    def nativeEvent(self, kind, message):
+        """Windows: touches are taken here. Left to the system, each would also
+        move the mouse pointer to the Edge, and the game's view with it."""
+        touch = None if self.windowed or not hasattr(plat, "touch_event") else plat.touch_event(message)
+        if touch is None:
+            return super().nativeEvent(kind, message)
+        try:
+            what, x, y = touch
+            k = self.devicePixelRatioF()
+            if what == "down":
+                self._press(*self._design(x / k, y / k))
+            elif what == "move":
+                self._drag(self._design(x / k, y / k)[0])
+            elif what == "up":
+                self._release()
+        except Exception:
+            log.exception("touch: failed")
+        return True, 0
 
     def closeEvent(self, ev):
         self.timer.stop()
         if self.windowed:
             winplace.track(self, "edge", closing=True)
         if self.reserved:
-            from . import platform as plat
             try:
                 plat.release_bar(self)
             except Exception:
