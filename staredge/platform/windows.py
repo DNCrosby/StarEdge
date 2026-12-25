@@ -18,8 +18,11 @@
 import ctypes
 import logging
 import os
+import re
+import struct
 import subprocess
 import threading
+import time
 from ctypes import wintypes
 from pathlib import Path
 
@@ -651,6 +654,14 @@ def setup_checks(settings):
     out.append((find_nerd_font() is not None,
                 "Nerd Font installed (overlay icons)" if find_nerd_font() else
                 "no Nerd Font: the overlay shows text without icons (optional)"))
+    try:
+        ok = touch_screen()
+    except OSError as e:
+        log.debug("touch: can't tell: %s", e)
+        ok = None
+    if ok is not None:
+        out.append((ok, "touches on the Edge go to the Edge" if ok else
+                    "touches on the Edge may go to another monitor (set it under Options > Touch inputs from monitor)"))
     return out
 
 
@@ -691,3 +702,262 @@ def check_place(widget, screen, fix=True):
                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
         return f"covered by {Path(_image_path(pid.value)).name or 'another program'}"
     return ""
+
+
+# ---- touches on the Edge ---------------------------------------------------------------
+# Windows sends a USB touch panel's touches to the main monitor until it's told
+# which one the panel belongs to. It keeps that here, a value per panel, named
+# "20-" and the panel's device path, holding the monitor's; its own wizard
+# (MultiDigiMon.exe -touch) writes the same. Reading it is free, writing takes an
+# administrator, and it counts from when the panel connects: so it's restarted.
+PAIRS = r"SOFTWARE\Microsoft\Wisp\Pen\Digimon"
+TOUCH_PANEL = "VID_27C0&PID_0859"          # USB id of the Edge's touch panel
+SETUP_COMMAND = "pair-touch"               # StarEdge.exe pair-touch <monitor> <panel>...
+_PANEL_PATH = re.compile(r"\\\\\?\\HID#" + TOUCH_PANEL + r"[^\s\"\\/]*#\{[0-9a-f-]+\}(\\\w+)?", re.I)
+_MONITOR_PATH = re.compile(r"\\\\\?\\DISPLAY#[^\s\"\\/]+#\{[0-9a-f-]+\}", re.I)
+
+
+class RAWINPUTDEVICELIST(ctypes.Structure):
+    _fields_ = [("hDevice", wintypes.HANDLE), ("dwType", wintypes.DWORD)]
+
+
+class DISPLAY_DEVICEW(ctypes.Structure):
+    _fields_ = [("cb", wintypes.DWORD), ("DeviceName", wintypes.WCHAR * 32),
+                ("DeviceString", wintypes.WCHAR * 128), ("StateFlags", wintypes.DWORD),
+                ("DeviceID", wintypes.WCHAR * 128), ("DeviceKey", wintypes.WCHAR * 128)]
+
+
+class MONITORINFOEXW(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", RECT), ("rcWork", RECT),
+                ("dwFlags", wintypes.DWORD), ("szDevice", wintypes.WCHAR * 32)]
+
+
+class SHELLEXECUTEINFOW(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("fMask", wintypes.ULONG), ("hwnd", wintypes.HWND),
+                ("lpVerb", wintypes.LPCWSTR), ("lpFile", wintypes.LPCWSTR),
+                ("lpParameters", wintypes.LPCWSTR), ("lpDirectory", wintypes.LPCWSTR),
+                ("nShow", ctypes.c_int), ("hInstApp", wintypes.HINSTANCE), ("lpIDList", ctypes.c_void_p),
+                ("lpClass", wintypes.LPCWSTR), ("hkeyClass", wintypes.HKEY), ("dwHotKey", wintypes.DWORD),
+                ("hIcon", wintypes.HANDLE), ("hProcess", wintypes.HANDLE)]
+
+
+# its own copies of the libraries: argument types set here stay here
+_user, _shell, _kernel = (ctypes.WinDLL(n, use_last_error=True) for n in ("user32", "shell32", "kernel32"))
+_user.GetRawInputDeviceList.argtypes = [ctypes.POINTER(RAWINPUTDEVICELIST), ctypes.POINTER(wintypes.UINT),
+                                        wintypes.UINT]
+_user.GetRawInputDeviceList.restype = wintypes.UINT
+_user.GetRawInputDeviceInfoW.argtypes = [wintypes.HANDLE, wintypes.UINT, ctypes.c_void_p,
+                                         ctypes.POINTER(wintypes.UINT)]
+_user.GetRawInputDeviceInfoW.restype = wintypes.UINT
+_user.MonitorFromPoint.argtypes, _user.MonitorFromPoint.restype = [POINT, wintypes.DWORD], wintypes.HANDLE
+_user.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MONITORINFOEXW)]
+_user.EnumDisplayDevicesW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(DISPLAY_DEVICEW),
+                                      wintypes.DWORD]
+_shell.ShellExecuteExW.argtypes = [ctypes.POINTER(SHELLEXECUTEINFOW)]
+_kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+_kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+_kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+_ERROR = 0xffffffff
+
+
+def _raw_devices():
+    """[(device path, usage page, usage)] of the input devices that aren't a
+    mouse or keyboard."""
+    n, size = wintypes.UINT(), ctypes.sizeof(RAWINPUTDEVICELIST)
+    _user.GetRawInputDeviceList(None, ctypes.byref(n), size)
+    if not n.value:
+        return []
+    n.value += 8                                 # some more may have come since
+    devices = (RAWINPUTDEVICELIST * n.value)()
+    got = _user.GetRawInputDeviceList(devices, ctypes.byref(n), size)
+    out = []
+    for d in devices[:0 if got == _ERROR else got]:
+        if d.dwType != 2:                        # RIM_TYPEHID
+            continue
+        name, n = ctypes.create_unicode_buffer(1024), wintypes.UINT(1024)
+        if _user.GetRawInputDeviceInfoW(d.hDevice, 0x20000007, name, ctypes.byref(n)) in (0, _ERROR):
+            continue
+        # RID_DEVICE_INFO: size, type, then vendor, product, version, usage page and usage
+        info, n = (ctypes.c_ubyte * 32)(), wintypes.UINT(32)
+        ctypes.cast(info, ctypes.POINTER(wintypes.DWORD))[0] = 32
+        page = usage = None
+        if _user.GetRawInputDeviceInfoW(d.hDevice, 0x2000000b, info, ctypes.byref(n)) not in (0, _ERROR):
+            page, usage = struct.unpack_from("<HH", bytes(info), 20)
+        out.append((name.value, page, usage))
+    return out
+
+
+def _touch_panels():
+    """The device paths of the Edge's touch panel, as Windows spells them."""
+    mine = [d for d in _raw_devices() if TOUCH_PANEL in d[0].upper()]
+    touch = [d[0] for d in mine if d[1:] == (0x0d, 0x04)]      # digitizer: touch screen
+    return touch or [d[0] for d in mine if d[1] == 0x0d]
+
+
+def _other_touch():
+    """Whether some other touch screen is connected."""
+    return any(d[1:] == (0x0d, 0x04) for d in _raw_devices())
+
+
+def _monitor_path(screen):
+    r"""The device path (\\?\DISPLAY#CRXED00#...) of the monitor a Qt screen is."""
+    g, k = screen.geometry(), screen.devicePixelRatio()      # (as _monitor_rect)
+    info = MONITORINFOEXW(cbSize=ctypes.sizeof(MONITORINFOEXW))
+    at = POINT(int(g.x() + g.width() * k / 2), int(g.y() + g.height() * k / 2))
+    if not _user.GetMonitorInfoW(_user.MonitorFromPoint(at, 2), ctypes.byref(info)):
+        return None
+    for n in range(16):
+        dev = DISPLAY_DEVICEW(cb=ctypes.sizeof(DISPLAY_DEVICEW))
+        if not _user.EnumDisplayDevicesW(info.szDevice, n, ctypes.byref(dev), 1):    # interface names
+            break
+        if dev.StateFlags & 1 and dev.DeviceID.startswith("\\\\?\\"):
+            return dev.DeviceID
+    return None
+
+
+def _edge_monitor():
+    from PySide6.QtGui import QGuiApplication
+    from ..bar import touch_edge
+    app = QGuiApplication.instance()
+    screen = touch_edge(app) if app else None
+    return _monitor_path(screen) if screen else None
+
+
+def _paired_with(panel):
+    """The monitor Windows has for a touch panel, or None."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, PAIRS) as key:
+            value = winreg.QueryValueEx(key, "20-" + panel)[0]
+            return value if isinstance(value, str) else None
+    except OSError:
+        return None
+
+
+def can_set_touch():
+    return True
+
+
+def touch_screen():
+    """Whether the Edge's touches go to the Edge; None: no Edge, or its touch
+    panel isn't connected (its USB cable)."""
+    monitor, panels = _edge_monitor(), _touch_panels()
+    if not monitor or not panels:
+        return None
+    return all((_paired_with(p) or "").lower() == monitor.lower() for p in panels)
+
+
+def touch_offer():
+    """The Edge's panel when Windows has no screen set for it, for asking
+    once; None when one is set, whichever it is (that may be your choice)."""
+    if touch_screen() is not False:
+        return None
+    return " ".join(p for p in _touch_panels() if not _paired_with(p)).lower() or None
+
+
+def pair_touch(args):
+    """StarEdge.exe pair-touch <monitor> <panel>..., as administrator: exit code
+    0 done, 3 written but the panel couldn't be restarted, else not done."""
+    import winreg
+    if len(args) < 2 or not _MONITOR_PATH.fullmatch(args[0]) or not all(_PANEL_PATH.fullmatch(a) for a in args[1:]):
+        return 2
+    try:
+        with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, PAIRS, 0, winreg.KEY_SET_VALUE) as key:
+            for panel in args[1:]:
+                winreg.SetValueEx(key, "20-" + panel, 0, winreg.REG_SZ, args[0])
+    except OSError:
+        return 4
+    ok = True
+    tool = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "pnputil.exe"
+    for panel in args[1:]:
+        device = panel[4:panel.rindex("#{")].replace("#", "\\")     # HID\VID_...\7&...&0000
+        try:
+            done = subprocess.run([str(tool), "/restart-device", device], capture_output=True, timeout=20,
+                                  creationflags=0x08000000)         # no console window
+            ok = ok and done.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            ok = False
+    return 0 if ok else 3
+
+
+def _as_admin(exe, args, wait_s=90):
+    """Run a program as administrator (Windows asks) and wait for it: its exit
+    code, or None when you said no."""
+    info = SHELLEXECUTEINFOW(cbSize=ctypes.sizeof(SHELLEXECUTEINFOW), fMask=0x40, lpVerb="runas",
+                             lpFile=str(exe), lpParameters=subprocess.list2cmdline(args), nShow=1)
+    if not _shell.ShellExecuteExW(ctypes.byref(info)):
+        e = ctypes.get_last_error()
+        if e == 1223:                            # ERROR_CANCELLED
+            return None
+        raise OSError(e, f"Windows couldn't start {Path(exe).name} (error {e})")
+    try:
+        end = time.monotonic() + wait_s
+        while _kernel.WaitForSingleObject(info.hProcess, 30) == 0x102:      # WAIT_TIMEOUT
+            _keep_drawing()
+            if time.monotonic() > end:
+                raise OSError(f"{Path(exe).name} didn't finish")
+        code = wintypes.DWORD()
+        _kernel.GetExitCodeProcess(info.hProcess, ctypes.byref(code))
+        return code.value
+    finally:
+        _kernel.CloseHandle(info.hProcess)
+
+
+def _keep_drawing():
+    try:
+        from PySide6.QtCore import QEventLoop
+        from PySide6.QtGui import QGuiApplication
+    except ImportError:
+        return
+    if QGuiApplication.instance():
+        QGuiApplication.processEvents(QEventLoop.ExcludeUserInputEvents)
+
+
+_WIZARD = ("StarEdge has nothing left to set for this monitor, so Windows' own touch setup comes next. "
+           "It asks on each monitor in turn: press Enter until its text is on the Edge, then tap the "
+           "Edge.")
+
+
+def _wizard():
+    """Windows' own touch setup, for a panel StarEdge doesn't know."""
+    from PySide6.QtWidgets import QApplication, QMessageBox
+    if QMessageBox.information(QApplication.activeWindow(), "Touch inputs", _WIZARD,
+                               QMessageBox.Ok | QMessageBox.Cancel) != QMessageBox.Ok:
+        return None
+    tool = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "MultiDigiMon.exe"
+    if _as_admin(tool, ["-touch"], wait_s=600) is None:
+        return "Nothing was changed."
+    return "Windows' touch setup has finished. Tap the Edge to try it."
+
+
+def set_touch_screen(again=False):
+    """Pair the Edge's touch panel with its monitor (Options, or the question at
+    the first start). When that's done already and it's picked `again`, or
+    its panel isn't found, Windows' own setup."""
+    monitor, panels = _edge_monitor(), _touch_panels()
+    if not monitor:
+        raise RuntimeError("StarEdge doesn't see that monitor. Pick the Edge's under Options > "
+                           "Touch inputs from monitor.")
+    if not panels:
+        if _other_touch():                       # an Edge with another USB id?
+            return _wizard()
+        raise RuntimeError("The Edge's touch panel isn't connected. Touch needs its USB connection as well "
+                           "as the picture: check the USB cable.")
+    if touch_screen():
+        if not again:
+            return "Touches on the Edge go to that monitor already."
+        log.info("touch: paired already, starting Windows' own setup")
+        return _wizard()
+    from ..app import self_command
+    exe, *more = self_command(SETUP_COMMAND, monitor, *panels)
+    code = _as_admin(exe, more)
+    log.info("touch: pairing %s with %s: %s", panels, monitor, code)
+    if code is None:
+        return "Nothing was changed: Windows needs your OK to pair the Edge's touch panel with its screen."
+    if code not in (0, 3) or not touch_screen():
+        raise RuntimeError(f"Windows didn't take it (code {code}).")
+    if code == 3:
+        return ("The Edge's touch panel is paired with the Edge. Unplug the Edge's USB cable and plug it in "
+                "again (or restart Windows) for it to count.")
+    return ("Touches on the Edge now go to that monitor.\n\nIf they still don't, pick it again under Options > "
+            "Touch inputs from monitor: that starts Windows' own touch setup.")

@@ -92,5 +92,18 @@ pump(0.3)
 check("a taken hotkey is reported", other.errors, bool(other.errors))
 other.stop()
 keys.stop()
+
+# pairing a made-up touch panel (needs an administrator, as GitHub's runners are)
+import winreg                                                  # noqa: E402
+panel = r"\\?\HID#VID_27C0&PID_0859#7&0&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+monitor = w._monitor_path(qapp.primaryScreen())
+check("raw input devices", len(w._raw_devices()), True)
+check("monitor path", monitor, bool(monitor) and bool(w._MONITOR_PATH.fullmatch(monitor)))
+if monitor and ctypes.windll.shell32.IsUserAnAdmin():
+    code = w.pair_touch([monitor, panel])
+    check("touch panel paired", (code, w._paired_with(panel)), code == 3 and w._paired_with(panel) == monitor)
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, w.PAIRS, 0, winreg.KEY_SET_VALUE) as key:
+        winreg.DeleteValue(key, "20-" + panel)
+
 print("all good" if not bad else f"wrong: {', '.join(bad)}")
 sys.exit(1 if bad else 0)

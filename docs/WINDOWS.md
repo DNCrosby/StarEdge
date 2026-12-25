@@ -117,6 +117,17 @@ desktop for other windows* and the bar docked to an edge, it registers as an
 AppBar, like the taskbar: maximized windows stop at it. *Black out the
 rest* runs full screen on that monitor.
 
+Windows sends a USB touch panel's touches to the main monitor until the panel
+is paired with its screen. The Status tab says whether the Edge's is. StarEdge
+offers to pair it the first time it finds no such setting, once; **Touch
+inputs from monitor** (Options > Secondary Monitor) changes it at any time. It writes the setting
+Windows' own touch setup writes (a value for the panel under
+`HKLM\SOFTWARE\Microsoft\Wisp\Pen\Digimon`) and restarts the panel; Windows asks
+for administrator rights for that step only. Picking the
+monitor that's set already starts Windows' own setup (`MultiDigiMon.exe -touch`): press Enter
+until its text is on the Edge, then tap the Edge. Touch needs the Edge's USB
+connection as well as its picture; another USB port counts as a new panel.
+
 Touching the Edge moves the Windows cursor there, and Star Citizen may then
 lose focus: the hotkeys exist so you don't have to.
 
@@ -128,4 +139,5 @@ with the game running. Most likely to need a fix there:
 - the overlay's and AppBar's placement under display scaling (125 % / 150 %);
 - `RegisterHotKey` while Star Citizen has focus (expected to work: it isn't
   affected by the game's raw input);
+- pairing the Edge's touch panel (the panel's restart needs a real one);
 - finding the game window by its title, and `ImageGrab` of it for OCR.
