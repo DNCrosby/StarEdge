@@ -7,10 +7,10 @@ StarEdge's cache folder: cargo_ships.json for a week. Nothing about you is sent.
 """
 import json
 import logging
-import os
 import threading
 import time
 from pathlib import Path
+from . import files
 from .paths import CACHE_DIR
 
 log = logging.getLogger(__name__)
@@ -66,7 +66,7 @@ class Catalog:
         self._lock = threading.Lock()
         self._busy = False
         try:
-            d = json.loads(path.read_text())
+            d = json.loads(files.read(path))
             self.ships, self.at = d["ships"], d["at"]
         except (OSError, ValueError, KeyError):
             pass
@@ -89,10 +89,7 @@ class Catalog:
             self.ships, self.at, self.error = ships, time.time(), None
             log.info("cargo ships: %d with a hold (wiki)", len(ships))
             try:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = self.path.with_suffix(".tmp")
-                tmp.write_text(json.dumps({"at": self.at, "ships": ships}))
-                tmp.replace(self.path)
+                files.write(self.path, json.dumps({"at": self.at, "ships": ships}))
             except OSError as e:
                 log.warning("can't write %s: %s", self.path, e)
         except Exception as e:      # network, JSON: keep what we had

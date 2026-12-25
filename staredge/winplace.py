@@ -12,9 +12,9 @@ monitor, when there's another one to put it on.
 import base64
 import json
 import logging
-import os
 import time
 
+from . import files
 from . import platform as plat
 from .paths import STATE_DIR
 
@@ -26,7 +26,7 @@ ASK_S = 30              # Wayland: ask the desktop where a window is this often,
 
 def _load():
     try:
-        data = json.loads(FILE.read_text())
+        data = json.loads(files.read(FILE))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -86,9 +86,6 @@ def track(win, name, closing=False):
     data = _load()
     data[name] = base64.b64encode(now).decode()
     try:
-        FILE.parent.mkdir(parents=True, exist_ok=True)
-        tmp = FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data))
-        os.replace(tmp, FILE)
+        files.write(FILE, json.dumps(data))
     except OSError as e:
         log.warning("windows: can't save where they are: %s", e)

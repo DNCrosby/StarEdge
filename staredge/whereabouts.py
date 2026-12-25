@@ -14,12 +14,11 @@ The same file is in StarEdge and SC_StreamDeckTelemetry: change both.
 """
 import json
 import logging
-import os
 import re
 import threading
 import time
 
-from . import starmap
+from . import files, starmap
 from .paths import STATE_DIR
 
 log = logging.getLogger(__name__)
@@ -208,10 +207,7 @@ class Feeder(threading.Thread):
 
 def write(w, now=None, path=FILE):
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"at": now or time.time(), "where": w}))
-        os.replace(tmp, path)
+        files.write(path, json.dumps({"at": now or time.time(), "where": w}))
     except OSError as e:
         log.debug("whereabouts: can't write %s: %s", path, e)
 
@@ -219,7 +215,7 @@ def write(w, now=None, path=FILE):
 def read(path=FILE):
     """(when it was written, whereabouts), as Feeder keeps in LogExtras.where."""
     try:
-        d = json.loads(path.read_text())
+        d = json.loads(files.read(path))
         return d["at"], d["where"]
     except (OSError, ValueError, KeyError, TypeError):
         return 0.0, None

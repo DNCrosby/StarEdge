@@ -8,9 +8,8 @@ the panels as they are.
 """
 import json
 import logging
-import os
 
-from . import scanhud, serverhud
+from . import files, scanhud, serverhud
 from .paths import CONFIG_DIR
 
 log = logging.getLogger(__name__)
@@ -46,7 +45,7 @@ def names(d):
 
 def _load(file):
     try:
-        d = json.loads(file.read_text())
+        d = json.loads(files.read(file))
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as e:
@@ -59,10 +58,7 @@ def _save():
     if _file is None:
         return
     try:
-        _file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = _file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(_data, indent=1) + "\n")
-        os.replace(tmp, _file)
+        files.write(_file, json.dumps(_data, indent=1) + "\n")
     except OSError as e:
         log.warning("hud: can't write %s: %s", _file, e)
 

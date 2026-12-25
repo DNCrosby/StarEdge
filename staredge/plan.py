@@ -22,7 +22,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from . import bigship, starmap
+from . import bigship, files, starmap
 from .paths import CONFIG_DIR
 from .starmap import body_of, same_place   # noqa: F401 (used by callers too)
 
@@ -58,7 +58,7 @@ class MissionPrefs:
             return
         self._mtime = m
         try:
-            d = json.loads(self.path.read_text())
+            d = json.loads(files.read(self.path))
         except (OSError, ValueError) as e:
             log.warning("can't read %s: %s", self.path, e)
             return
@@ -81,10 +81,7 @@ class MissionPrefs:
         if self.intent:
             d["intent"] = self.intent
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(d, indent=1))
-            tmp.replace(self.path)
+            files.write(self.path, json.dumps(d, indent=1))
             self._mtime = self.path.stat().st_mtime
         except OSError as e:
             log.warning("can't write %s: %s", self.path, e)

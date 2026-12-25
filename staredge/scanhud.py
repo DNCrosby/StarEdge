@@ -12,10 +12,10 @@ hotkey (commands.py) has it on. It needs OCR and the overlay (app.py starts Feed
 """
 import json
 import logging
-import os
 import threading
 import time
 
+from . import files
 from .paths import STATE_DIR
 
 log = logging.getLogger(__name__)
@@ -277,21 +277,25 @@ def toggle():
     return shown
 
 
+_failing = False          # the last write went wrong
+
+
 def write(model, now=None, path=FILE):
+    global _failing
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"at": now or time.time(), "scan": model}))
-        os.replace(tmp, path)
+        files.write(path, json.dumps({"at": now or time.time(), "scan": model}))
+        _failing = False
     except OSError as e:
-        log.warning("scan hud: can't write %s: %s", path, e)
+        if not _failing:              # once, not every second
+            log.warning("scan hud: can't write %s: %s", path, e)
+        _failing = True
 
 
 def read(path=FILE, now=None):
     """For the overlay: the data to draw, or None (off, stale or missing)."""
     now = time.time() if now is None else now
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(files.read(path))
     except (OSError, ValueError):
         return None
     return data.get("scan") if now - data.get("at", 0) <= STALE_S else None
