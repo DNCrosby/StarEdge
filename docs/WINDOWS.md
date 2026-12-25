@@ -128,8 +128,12 @@ monitor that's set already starts Windows' own setup (`MultiDigiMon.exe -touch`)
 until its text is on the Edge, then tap the Edge. Touch needs the Edge's USB
 connection as well as its picture; another USB port counts as a new panel.
 
-Touching the Edge moves the Windows cursor there, and Star Citizen may then
-lose focus: the hotkeys exist so you don't have to.
+If touches still land on another monitor after that, unplug the Edge's USB cable
+and plug it in again, or restart Windows: the setting counts from when the panel
+connects.
+
+StarEdge takes the touches on its pages itself. Windows would turn them into mouse
+input as well: the cursor jumps to the Edge, and Star Citizen moves the view by it.
 
 ## Not checked yet
 

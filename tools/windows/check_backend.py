@@ -101,9 +101,92 @@ check("raw input devices", len(w._raw_devices()), True)
 check("monitor path", monitor, bool(monitor) and bool(w._MONITOR_PATH.fullmatch(monitor)))
 if monitor and ctypes.windll.shell32.IsUserAnAdmin():
     code = w.pair_touch([monitor, panel])
-    check("touch panel paired", (code, w._paired_with(panel)), code == 3 and w._paired_with(panel) == monitor)
+    check("touch panel paired", (code, w._paired_with(panel)), code in (0, 3) and w._paired_with(panel) == monitor)
     with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, w.PAIRS, 0, winreg.KEY_SET_VALUE) as key:
         winreg.DeleteValue(key, "20-" + panel)
+
+
+# a tap on the Edge's window: it arrives, and the mouse pointer stays where it is
+class Touch(ctypes.Structure):                                 # POINTER_TOUCH_INFO
+    _fields_ = [("type", ctypes.c_uint32), ("id", ctypes.c_uint32), ("frame", ctypes.c_uint32),
+                ("flags", ctypes.c_uint32), ("device", ctypes.c_void_p), ("hwnd", ctypes.c_void_p),
+                ("at", w.POINT), ("himetric", w.POINT), ("raw", w.POINT), ("raw_himetric", w.POINT),
+                ("time", ctypes.c_uint32), ("history", ctypes.c_uint32), ("data", ctypes.c_int32),
+                ("keys", ctypes.c_uint32), ("counter", ctypes.c_uint64), ("change", ctypes.c_int),
+                ("touch_flags", ctypes.c_uint32), ("mask", ctypes.c_uint32), ("contact", w.RECT),
+                ("raw_contact", w.RECT), ("orientation", ctypes.c_uint32), ("pressure", ctypes.c_uint32)]
+
+
+def tap(x, y):
+    t = Touch(type=2)
+    t.at.x, t.at.y = x, y
+    done = True
+    for flags in (0x10006, *[0x20006] * 3, 0x40000):           # down, held, up
+        t.flags = flags
+        done = bool(user32.InjectTouchInput(1, ctypes.byref(t))) and done
+        pump(0.1)
+    pump(0.5)
+    return done
+
+
+def cursor():
+    p = w.POINT()
+    user32.GetCursorPos(ctypes.byref(p))
+    return p.x, p.y
+
+
+from PySide6.QtCore import QRect                               # noqa: E402
+from staredge import edge                                      # noqa: E402
+
+got = []
+
+
+class Pages(edge.EdgeWindow):
+    """The Edge's window with nothing to draw: only where it's touched."""
+
+    def __init__(self):
+        QWidget.__init__(self, None, Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
+                         | Qt.WindowStaysOnTopHint)
+        self.windowed = False
+
+    def _design(self, x, y):
+        return round(x), round(y)
+
+    def _press(self, x, y):
+        got.append(("press", x, y))
+
+    def _drag(self, x):
+        pass
+
+    def _release(self):
+        got.append(("release",))
+
+    def paintEvent(self, _ev):
+        pass
+
+    def closeEvent(self, _ev):
+        pass
+
+
+if not user32.InitializeTouchInjection(1, 3):
+    print("skip a tap on the pages: Windows can't make touches here", flush=True)
+else:
+    take = edge.plat.touch_event
+    for ours in (True, False):
+        pages, got[:] = Pages(), []
+        pages.setGeometry(QRect(300, 250, 400, 200))
+        pages.show()
+        edge.plat.touch_event = take if ours else lambda _m: None
+        user32.SetCursorPos(50, 60)
+        pump(0.5)
+        was, sent = cursor(), tap(round(400 * k), round(350 * k))
+        if ours:
+            check("a tap on the pages", (sent, got), sent and got == [("press", 100, 100), ("release",)])
+            check("the pointer stays", (was, cursor()), was == cursor())
+        else:
+            check("left to Windows, it moves (else this proves nothing)", (was, cursor()), was != cursor())
+        pages.close()
+    edge.plat.touch_event = take
 
 print("all good" if not bad else f"wrong: {', '.join(bad)}")
 sys.exit(1 if bad else 0)

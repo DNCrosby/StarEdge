@@ -704,6 +704,39 @@ def check_place(widget, screen, fix=True):
     return ""
 
 
+# ---- touches taken by the Edge's window --------------------------------------------------
+# A touch that a window leaves to Windows becomes mouse input: the pointer jumps
+# to the finger, and Star Citizen, which keeps the focus, turns the view by it.
+# One the window takes itself doesn't, as long as it takes all of its messages.
+_POINTER = {0x0245: "move", 0x0246: "down", 0x0247: "up",        # WM_POINTERUPDATE, DOWN, UP
+            0x0249: "", 0x024a: "", 0x024c: "up"}                # ENTER, LEAVE, CAPTURECHANGED
+user32.GetPointerType.argtypes = [wintypes.UINT, ctypes.POINTER(wintypes.DWORD)]
+user32.ScreenToClient.argtypes = [wintypes.HWND, ctypes.POINTER(POINT)]
+_finger = None                       # the first finger's id: the others do nothing
+
+
+def touch_event(message):
+    """(what, x, y) for a window message (nativeEvent) that is a touch: down,
+    move, up or "", in the window's pixels. None for any other message."""
+    global _finger
+    msg = wintypes.MSG.from_address(int(message))
+    what = _POINTER.get(msg.message)
+    if what is None:
+        return None
+    pointer, kind = msg.wParam & 0xffff, wintypes.DWORD()
+    if not user32.GetPointerType(pointer, ctypes.byref(kind)) or kind.value != 2:     # PT_TOUCH
+        return None
+    if what == "down" and msg.wParam & 0x20000000:                                   # the first finger
+        _finger = pointer
+    elif pointer != _finger or (what == "move" and not msg.wParam & 0x40000):        # not touching
+        return "", 0, 0
+    elif what == "up":
+        _finger = None
+    at = POINT(ctypes.c_short(msg.lParam & 0xffff).value, ctypes.c_short(msg.lParam >> 16 & 0xffff).value)
+    user32.ScreenToClient(msg.hWnd, ctypes.byref(at))
+    return what, at.x, at.y
+
+
 # ---- touches on the Edge ---------------------------------------------------------------
 # Windows sends a USB touch panel's touches to the main monitor until it's told
 # which one the panel belongs to. It keeps that here, a value per panel, named
@@ -959,5 +992,7 @@ def set_touch_screen(again=False):
     if code == 3:
         return ("The Edge's touch panel is paired with the Edge. Unplug the Edge's USB cable and plug it in "
                 "again (or restart Windows) for it to count.")
-    return ("Touches on the Edge now go to that monitor.\n\nIf they still don't, pick it again under Options > "
-            "Touch inputs from monitor: that starts Windows' own touch setup.")
+    # (pnputil can say it restarted a panel that it didn't)
+    return ("Touches on the Edge now go to that monitor.\n\nIf they still don't, unplug the Edge's USB cable "
+            "and plug it in again, or restart Windows. If that doesn't help, pick the monitor again under "
+            "Options > Touch inputs from monitor: that starts Windows' own touch setup.")
