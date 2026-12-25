@@ -14,11 +14,10 @@ channel's user.cfg.
 """
 import json
 import logging
-import os
 import time
 from collections import deque
 
-from . import joinwatch, scanhud
+from . import files, joinwatch, scanhud
 from .paths import STATE_DIR
 
 log = logging.getLogger(__name__)
@@ -195,9 +194,12 @@ def _players_hint():
     return reader.hint()
 
 
+_failing = False          # the last write went wrong
+
+
 def write(now=None):
     """server_hud.json: {"show", "route", "swap", "at", "now", "hist", "hitches_1m"}."""
-    global _last_write
+    global _last_write, _failing
     now = time.time() if now is None else now
     data = {"show": shown, "route": route_shown, "swap": swapped, "focus": focus,
             "hide": hidden, "scale": scale, "moved": moved, "at": now}
@@ -206,13 +208,12 @@ def write(now=None):
                     hitches_1m=hitches_last_minute(now), players=players,
                     players_hint=_players_hint(), connected=connected())
     try:
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data))
-        os.replace(tmp, FILE)
-        _last_write = now
+        files.write(FILE, json.dumps(data))
+        _last_write, _failing = now, False
     except OSError as e:
-        log.warning("server hud: can't write %s: %s", FILE, e)
+        if not _failing:              # once, not every second
+            log.warning("server hud: can't write %s: %s", FILE, e)
+        _failing = True
 
 
 def controls(path=FILE, now=None, route=True):
@@ -221,7 +222,7 @@ def controls(path=FILE, now=None, route=True):
     when the file is missing or stale (StarEdge not writing it)."""
     now = time.time() if now is None else now
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(files.read(path))
     except (OSError, ValueError):
         data = {}
     if now - data.get("at", 0) > STALE_S:
@@ -235,7 +236,7 @@ def read(path=FILE, now=None):
     """For the overlay: the data to draw, or None (off, stale or missing)."""
     now = time.time() if now is None else now
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(files.read(path))
     except (OSError, ValueError):
         return None
     if not data.get("show") or now - data.get("at", 0) > STALE_S:

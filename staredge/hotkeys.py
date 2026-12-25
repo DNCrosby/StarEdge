@@ -26,11 +26,10 @@ clash costs you the game's bind while StarEdge runs.
 """
 import json
 import logging
-import os
 import time
 from dataclasses import dataclass
 
-from . import keynames, scbinds, sound
+from . import files, keynames, scbinds, sound
 from .commands import BY_ID, COMMANDS, defaults
 from .paths import HOTKEYS_FILE
 
@@ -65,7 +64,7 @@ def load(path=None, force=False):
         out = defaults()
         if mtime is not None:
             try:
-                data = json.loads(path.read_text())
+                data = json.loads(files.read(path))
             except (OSError, ValueError) as e:
                 log.warning("hotkeys: can't read %s (%s): using the defaults", path, e)
                 data = {}
@@ -91,10 +90,7 @@ def save(mapping, path=None):
     path = path or HOTKEYS_FILE
     d = defaults()
     data = {cid: combo for cid, combo in mapping.items() if cid in BY_ID and combo != d.get(cid)}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
-    os.replace(tmp, path)
+    files.write(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
     _cache["map"] = None
     return load(path, force=True)
 
