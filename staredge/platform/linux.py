@@ -786,9 +786,9 @@ def _touch_panels():
 def _edge_output():
     """The Edge's screen (DP-5), or None."""
     from PySide6.QtGui import QGuiApplication
-    from ..bar import find_edge
+    from ..bar import touch_edge
     app = QGuiApplication.instance()
-    screen = find_edge(app) if app else None
+    screen = touch_edge(app) if app else None
     return screen.name() if screen else None
 
 
@@ -803,15 +803,23 @@ def touch_screen():
         return None
 
 
-def set_touch_screen():
-    edge = _edge_output()
-    for d in _touch_panels():
+def can_set_touch():
+    """Whether Options can offer which monitor the touches come from."""
+    return _kde_touch()
+
+
+def set_touch_screen(_again=False):
+    edge, panels = _edge_output(), _touch_panels()
+    if not edge:
+        raise RuntimeError("That monitor isn't connected.")
+    if not panels:
+        raise RuntimeError("The Edge's touch panel isn't connected: check its USB cable.")
+    for d in panels:
         _panel_property(d, "outputName", edge)
     if not touch_screen():
         raise RuntimeError("KDE didn't take it: pick the Edge in System Settings > Touchscreen")
     log.info("touch: told KDE the Edge's touch panel belongs to %s", edge)
-    return (f"Touches on the Edge now go to the Edge ({edge}).\n\nChange it in System Settings > "
-            "Touchscreen.")
+    return f"Touches on the Edge now go to {edge}."
 
 
 def _kde_touch():
