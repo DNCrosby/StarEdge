@@ -410,9 +410,10 @@ def _root(v, top):
     return math.sqrt(min(1.0, max(0.0, v) / top))
 
 
-REACH_M = 500                     # the distance dial's end (farther pins it)
+REACH_M = 300                     # the distance dial's end (farther pins it)
+BEAM_M = 150                      # how far the scraper beams reach (the game's data: salvage_head_*)
 SPEEDS = (200, 1200)              # m/s, SCM and top: the speed dial of a ship whose own aren't known
-RATE_MAX = 1.0                    # SCU/s, the extraction dial's end (it shows cSCU/s, as the HUD does)
+RATE_MAX = 0.05                   # SCU/s, the extraction dial's end (it shows cSCU/s, as the HUD does)
 SALVAGE_CODE = {"RMC": 0, "CMAT": 1, "SCRA": 2}
 BUYERS_H = 330
 
@@ -431,9 +432,13 @@ def draw_salvage(p, view):
     right = QRectF(W - M - 620, M, 620, h)
     mid = QRectF(left.right() + GAP, M, right.left() - left.right() - 2 * GAP, h)
     wreck_h = 252
+    ex = getattr(s, "_extras", None)
+    job, reward = ex.wreck() if ex is not None and hasattr(ex, "wreck") else (None, None)
+    if job:
+        job.sample(sc.get("salvage_left"))
     draw_depot(p, left, salvage.DEPOT, salvage.rig(ship), prices)
-    draw_wreck(p, QRectF(mid.left(), mid.top(), mid.width(), wreck_h), s, sc, salvage.rig(ship), prices)
-    draw_salvage_dials(p, QRectF(mid.left(), mid.top() + wreck_h + GAP, mid.width(), h - wreck_h - GAP), s, sc)
+    draw_wreck(p, QRectF(mid.left(), mid.top(), mid.width(), wreck_h), s, sc, salvage.rig(ship), prices, job, reward)
+    draw_salvage_dials(p, QRectF(mid.left(), mid.top() + wreck_h + GAP, mid.width(), h - wreck_h - GAP), s, sc, job)
     draw_salvage_ship(p, QRectF(right.left(), right.top(), right.width(), h - BUYERS_H - GAP), s)
     draw_buyers(p, QRectF(right.left(), right.bottom() - BUYERS_H, right.width(), BUYERS_H), uex, system, sales, at)
 
@@ -490,20 +495,29 @@ def draw_depot(p, r, depot, rig, prices):
         text(p, xr, r.top() + 520, "—", 40, DIM, "r")
 
 
-def draw_wreck(p, r, s, sc, rig, prices):
+def minutes_text(secs):
+    return "less than a minute" if secs < 45 else f"{secs / 60:.0f} min"
+
+
+def draw_wreck(p, r, s, sc, rig, prices, job=None, reward=None):
     """The ship you're taking apart: from your contract, its facts from the
     wiki, and what the HUD says it yields."""
     p.setPen(QPen(EDGE, 2))
     p.setBrush(QColor("#06090d"))
     p.drawRoundedRect(r, 18, 18)
     ex = getattr(s, "_extras", None)
-    w, reward = ex.wreck() if ex is not None and hasattr(ex, "wreck") else (None, None)
+    w = job and job.wreck
     x, xr = r.left() + 28, r.right() - 28
     state = sc.get("salvage_state")
     cw = 0
     if state:
         cw = chip_width(p, state, 22)
         chip(p, xr - cw, r.top() + 16, state, ON if salvage.GOOD[state] else ALERT, filled=True, h=46, px=22)
+    end = job and (job.end or ("SCRAPED" if job.done else None))      # Game.log's word for it
+    if end:
+        ew = chip_width(p, end, 22)
+        cw += ew + (12 if cw else 0)
+        chip(p, xr - cw, r.top() + 16, end, ALERT if end == "DESTROYED" else ON, filled=True, h=46, px=22)
     head = f"WRECK · {w.ship.upper()}" if w else "WRECK"
     led_text(p, x, r.top() + 38, led_elide(head, 32, r.width() - 80 - cw), 32, ACCENT)
     f = None
@@ -513,6 +527,8 @@ def draw_wreck(p, r, s, sc, rig, prices):
     bits = [b for b in ((f"Claim #{w.claim}" if w.claim else None, w.place and short_place(w.place)) if w else ()) if b]
     if reward:
         bits.append(f"pays {reward:,.0f} aUEC")
+    if job and job.work >= 45:
+        bits.append(("scraped in " if job.done else "scraping for ") + minutes_text(job.work))
     if f:
         bits += [b for b in (f.get("size"), f.get("role")) if b]
     line = " · ".join(bits) if bits else "no salvage contract: the readings below are of what you aim at"
@@ -531,7 +547,9 @@ def draw_wreck(p, r, s, sc, rig, prices):
         est = vol * rig.per_m3
     amount = y_ if y_ is not None else est
     val = worth(amount, prices, True) if amount is not None else []
-    cells = (("VOLUME", None if vol is None else f"{vol:,.0f}", "m³"),
+    mass = sc.get("salvage_mass")           # the Vulture's HUD has this, not the volume
+    cells = (("MASS", f"{mass:,.1f}", "t") if vol is None and mass is not None else
+             ("VOLUME", None if vol is None else f"{vol:,.0f}", "m³"),
              ("TARGET YIELD" if est is None else "YIELD, ABOUT", None if amount is None else f"{amount:,.1f}", "SCU"),
              ("WORTH AS CMAT", val[0][0] if val else None, "aUEC"))
     cwid = (r.width() - 56) / 3
@@ -545,7 +563,7 @@ def draw_wreck(p, r, s, sc, rig, prices):
             text(p, cx + nw + 12, r.top() + 212, unit, 22, MUTED, "l", bold=False)
 
 
-def draw_salvage_dials(p, r, s, sc):
+def draw_salvage_dials(p, r, s, sc, job=None):
     """Round cockpit instruments: your speed (telemetry), and what the salvage
     HUD shows."""
     panel(p, r)
@@ -554,6 +572,17 @@ def draw_salvage_dials(p, r, s, sc):
     heads = sc.get("salvage_heads")
     pct = ((0, "0"), (0.25, "25"), (0.5, "50"), (0.75, "75"), (1, "100"))
     far = sc.get("salvage_state") == "OUT OF RANGE"
+    # how long the rest takes: the pace of the percentage over the time the log
+    # says you were scraping
+    todo = job.seconds_left() if job and left is not None else None
+    if job and job.done:
+        pace = ("contract done", ON)
+    elif job and job.scraping() is False:
+        pace = ("% · paused", WARN)
+    elif todo is not None:
+        pace = ("% · under 1 min" if todo < 45 else f"% · about {todo / 60:.0f} min", ON)
+    else:
+        pace = None
     dn, du = metres_text(dist) if dist is not None else (None, "m")
     ex, spd = getattr(s, "_extras", None), s.speed
     salvage.facts.enabled = bool(getattr(getattr(ex, "info", None), "enabled", False))
@@ -572,15 +601,23 @@ def draw_salvage_dials(p, r, s, sc):
                     tuple((_root(v, top), f"{v:.0f}") for v in (0, 25, scm, round(top / 2, -1), top)), "SPEED",
                     None if spd is None else f"{spd:.1f}" if spd < 9.95 else f"{spd:,.0f}", "m/s",
                     zones=bands, backs=bands, minor=2, note=(of_max, MUTED) if of_max else None)
+    # rings: in the beam's reach or not; how much hull is left; scraping well
+    # (about 1 cSCU/s is usual in a Vulture); the scraper modules' range, 60-100 %
+    reach = _root(BEAM_M, REACH_M)
+    rings = {"DISTANCE": ((0, reach, ON), (reach, 1, ALERT)),
+             "WRECK LEFT": ((0, 0.25, ALERT), (0.25, 0.5, WARN), (0.5, 1, ON)),
+             "EXTRACTION": tuple((_root(a, RATE_MAX), _root(b, RATE_MAX), c) for a, b, c in
+                                 ((0, 0.0025, ALERT), (0.0025, 0.01, WARN), (0.01, RATE_MAX, ON))),
+             "EFFICIENCY": ((0, 0.6, ALERT), (0.6, 0.8, WARN), (0.8, 1, ON))}
     # the wreck's readings, two by two: a small dial, the number beside it
     dials = (
         ("DISTANCE", None if dist is None else _root(dist, REACH_M), dn, du,
-         tuple((_root(v, REACH_M), f"{v}") for v in (0, 20, 100, 250, 500)),
+         tuple((_root(v, REACH_M), f"{v}") for v in (0, 20, 75, BEAM_M, REACH_M)),
          (f"{du} · out of range", ALERT) if far and dist is not None else None),
-        ("WRECK LEFT", left, None if left is None else f"{left * 100:.0f}", "%", pct, None),
-        ("EXTRACTION", None if rate is None else _root(rate, RATE_MAX), None if rate is None else f"{rate * 100:.1f}",
+        ("WRECK LEFT", left, None if left is None else f"{left * 100:.0f}", "%", pct, pace),
+        ("EXTRACTION", None if rate is None else _root(rate, RATE_MAX), None if rate is None else f"{rate * 100:.2f}",
          "cSCU/s", tuple((_root(v, RATE_MAX), lab) for v, lab in
-                        ((0, "0"), (0.05, "5"), (0.25, "25"), (0.5, "50"), (1, "100"))), None),
+                        ((0, "0"), (0.0025, ".25"), (0.01, "1"), (0.025, "2.5"), (0.05, "5"))), None),
         ("EFFICIENCY", eff, None if eff is None else f"{eff * 100:.0f}", "%", pct,
          ("L {:.0f} · R {:.0f}".format(*(v * 100 for v in heads)), MUTED) if heads else None))
     quad = QRectF(cx + rad * 1.15 + 24, r.top() + 40, 0, 0)
@@ -590,7 +627,8 @@ def draw_salvage_dials(p, r, s, sc):
     for i, (name, frac, val, unit, labels, note) in enumerate(dials):
         x, cy = quad.left() + cw * (i % 2), quad.top() + ch * (i // 2 + 0.5)
         # nothing read: the needle rests at 0 (the reading stays a dash)
-        draw_instrument(p, x + small * 1.15, cy, small, frac or 0.0, labels, "", "", "", minor=1)
+        draw_instrument(p, x + small * 1.15, cy, small, frac or 0.0, labels, "", "", "",
+                        zones=rings[name], minor=1)
         x += small * 2.3 + 16
         text(p, x, cy - 52, name, 22, MUTED, "l")
         if val is None:

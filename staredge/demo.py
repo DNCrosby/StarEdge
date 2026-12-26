@@ -26,7 +26,7 @@ ROCK = dict(mining_laser=0.62, rock_resistance=0.34, rock_instability=38.0, rock
                                                ("INERT MATERIAL", 3.5)])
 
 WRECK = dict(salvage_depot=(9.4, 12.0), salvage_yield=6.2, salvage_volume=1640.0, salvage_left=0.63,
-             salvage_distance=38.0, salvage_rate=0.18, salvage_efficiency=0.72,
+             salvage_distance=38.0, salvage_rate=0.0135, salvage_efficiency=0.72,
              salvage_state="TARGET VALID", salvage_printer="PRINTING")
 
 class DemoScreen:
