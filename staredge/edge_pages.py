@@ -26,7 +26,7 @@ from PySide6.QtGui import QBrush, QColor, QImage, QLinearGradient, QPen
 from . import itemart, mininglaser, salvage, scanhud
 from . import situation as layout
 from .edge import (ACCENT, ALERT, BG, DIM, EDGE, H, INFO, MUTED, ON, PANEL, TEXT, W, WARN,
-                   board_frame, chip, chip_width, drum_glass, drum_housing, draw_dial, draw_instrument, draw_roller, elide, fit, low_zones, panel,
+                   board_frame, chip, chip_width, drum_glass, drum_housing, draw_dial, draw_instrument, draw_roller, elide, fit, fmt_speed, low_zones, panel,
                    scroll_text, short_place, text, wheel_body, wheel_shade)
 from .ledfont import led_elide, led_text, led_width
 from .paths import CONFIG_DIR
@@ -563,6 +563,31 @@ def draw_wreck(p, r, s, sc, rig, prices, job=None, reward=None):
             text(p, cx + nw + 12, r.top() + 212, unit, 22, MUTED, "l", bold=False)
 
 
+def draw_speedometer(p, cx, cy, rad, s, spd):
+    """The speed, slow flight spread out: green up to the ship's SCM speed and
+    blue on to its top (NAV) speed, the colours of the mode chips."""
+    ex = getattr(s, "_extras", None)
+    salvage.facts.enabled = bool(getattr(getattr(ex, "info", None), "enabled", False))
+    scm, top = salvage.speeds(getattr(s, "ship_class", None))
+    known = bool(top)
+    note = None
+    if spd is not None and abs(spd) >= 1e6:              # in quantum
+        note = ("km/s", MUTED)
+    elif known and spd is not None:
+        note = (f"m/s · {abs(spd) / top * 100:.0f}% of max", MUTED)
+    if not known:
+        scm, top = SPEEDS
+    split = _root(scm, top)
+    bands = ((0, split, ON), (split, 1, INFO)) if known else ()
+    marks = [v for v in (0, 25, scm, round(top / 2, -1), top)
+             if v in (0, scm, top) or min(abs(_root(v, top) - _root(x, top)) for x in (scm, top)) > 0.09]
+    shown = (None if spd is None else f"{spd:.1f}" if abs(spd) < 9.95 else
+             fmt_speed(abs(spd))[0] if abs(spd) >= 1e6 else f"{spd:,.0f}")
+    draw_instrument(p, cx, cy, rad, 0.0 if spd is None else _root(abs(spd), top),
+                    tuple((_root(v, top), f"{v:.0f}") for v in marks), "SPEED", shown, "m/s",
+                    zones=bands, backs=bands, minor=2, note=note)
+
+
 def draw_salvage_dials(p, r, s, sc, job=None):
     """Round cockpit instruments: your speed (telemetry), and what the salvage
     HUD shows."""
@@ -584,23 +609,10 @@ def draw_salvage_dials(p, r, s, sc, job=None):
     else:
         pace = None
     dn, du = metres_text(dist) if dist is not None else (None, "m")
-    ex, spd = getattr(s, "_extras", None), s.speed
-    salvage.facts.enabled = bool(getattr(getattr(ex, "info", None), "enabled", False))
-    scm, top = salvage.speeds(getattr(s, "ship_class", None))
-    of_max = f"m/s · {abs(spd) / top * 100:.0f}% of max" if top and spd is not None else None
-    known = bool(top)
-    if not known:
-        scm, top = SPEEDS
-    # the speedometer, big: slow flight spread out, green up to the ship's SCM
-    # speed and blue on to its top (NAV) speed, the colours of the mode chips
+    spd = s.speed
     rad = min((r.height() - 24) / 2.3, r.width() * 0.36 / 2.3)
-    split = _root(scm, top)
-    bands = ((0, split, ON), (split, 1, INFO)) if known else ()
     cx = r.left() + 12 + rad * 1.15
-    draw_instrument(p, cx, r.center().y(), rad, 0.0 if spd is None else _root(abs(spd), top),
-                    tuple((_root(v, top), f"{v:.0f}") for v in (0, 25, scm, round(top / 2, -1), top)), "SPEED",
-                    None if spd is None else f"{spd:.1f}" if spd < 9.95 else f"{spd:,.0f}", "m/s",
-                    zones=bands, backs=bands, minor=2, note=(of_max, MUTED) if of_max else None)
+    draw_speedometer(p, cx, r.center().y(), rad, s, spd)
     # rings: in the beam's reach or not; how much hull is left; scraping well
     # (about 1 cSCU/s is usual in a Vulture); the scraper modules' range, 60-100 %
     reach = _root(BEAM_M, REACH_M)

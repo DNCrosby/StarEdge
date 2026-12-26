@@ -5,8 +5,6 @@ docking port or a freight elevator isn't enough: Starlight has both and no
 loading dock. Which places have one comes from UEX's terminal list
 (has_loading_dock), as uex.py keeps it on disk; before that is there, from the
 list below. Without a clear answer it's None, never a guess.
-
-The same file is in StarEdge and SC_StreamDeckTelemetry: change both.
 """
 import json
 import re
@@ -47,6 +45,15 @@ def dock(place):
     if at and not all(t.get("space_station_name") and not t.get("has_freight_elevator") for t in at):
         return False
     n = _plain(place)
+    # "Nyx Gateway" without its system: there's one in each system with a jump there
+    if not at and re.fullmatch(r"\w+ gateway", place.strip(), re.I):
+        docks = {}
+        for t in _terminals:
+            name = t.get("space_station_name") or ""
+            if _plain(name).startswith(n):
+                docks[name] = docks.get(name, False) or bool(t.get("has_loading_dock"))
+        if docks and len(set(docks.values())) == 1:       # else it depends which one
+            return next(iter(docks.values()))
     return True if any(_plain(k) in n for k in KNOWN) else False if any(_plain(k) in n for k in WITHOUT) else None
 
 

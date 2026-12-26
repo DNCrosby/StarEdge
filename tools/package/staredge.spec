@@ -15,7 +15,9 @@ datas = [(str(ROOT / "staredge" / "icon.png"), "staredge"),
 binaries = []
 hidden = ["staredge.platform." + ("windows" if WINDOWS else "linux"), "staredge.overlay",
           "staredge.control", "staredge.edge_pages", "staredge.selftest", "fontTools.ttLib",
-          "miniaudio", "_miniaudio", "_cffi_backend"]
+          "miniaudio", "_miniaudio", "_cffi_backend", "StreamDeck.DeviceManager",
+          "StreamDeck.ImageHelpers.PILHelper", "staredge.deck.layout", "staredge.deck.controller",
+          "staredge.deck.pictures"]
 excludes = ["tkinter"] + (["evdev", "Xlib"] if WINDOWS else [])
 if os.environ.get("STAREDGE_OCR") == "1":
     d, b, h = collect_all("rapidocr")           # its models and settings files

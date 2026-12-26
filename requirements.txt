@@ -4,5 +4,6 @@ grpcio>=1.60
 protobuf>=5
 pillow>=10
 fonttools>=4
+streamdeck>=0.10   # Elgato Stream Decks (needs the system's hidapi library)
 miniaudio>=1.61    # the click for touches and hotkeys
 zstandard>=0.22; python_version < "3.14"    # the game's Data.p4k (item pictures)

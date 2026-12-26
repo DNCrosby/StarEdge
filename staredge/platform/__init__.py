@@ -31,7 +31,9 @@ A backend provides:
     launch_notes(settings)    [text] about how the game is started here
     setup_checks(settings)    [(ok, text)] for the control window
 
-Optional: app_qpa(settings) -> Qt platform plugin for the whole app or None;
+Optional: KeySender() -> .press(combo, hold, gap) .close(), for the Stream
+Decks (without it their keys only show things); deck_rival() -> what else is
+using the decks, or None; app_qpa(settings) -> Qt platform plugin for the whole app or None;
 reserve_bar(widget, dock) / release_bar(widget): keep other windows out of a
 bar's strip (dock: top / bottom / left / right; called before it shows);
 check_place(widget, screen, fix) -> what's wrong with the Edge's pages on their
