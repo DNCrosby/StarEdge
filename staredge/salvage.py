@@ -9,8 +9,8 @@ target, SCU/s, and the contract's Remaining Salvage. Where they are on the
 screen differs by cockpit: a value is looked for beside its label, then under
 it, then over it.
 
-The wreck's name comes from the contract (Game.log), its facts from the Star
-Citizen wiki. How many SCU a whole wreck gives isn't published, so it isn't
+The wreck's name comes from the contract (Game.log), and so do the time spent
+on it and its end (Jobs); its facts come from the Star Citizen wiki. How many SCU a whole wreck gives isn't published, so it isn't
 shown; the HUD's yield is.
 
 The same file is in StarEdge and SC_StreamDeckTelemetry: change both.
@@ -59,12 +59,14 @@ def to_print(scu, r):
 
 
 # ---- the HUD ----------------------------------------------------------------------
-STATES = (("OUT OF RANGE", "out of range", False), ("SHIELDED", "target shielded", False),
+STATES = (("FRACTURING", "fracturing", True),
+          ("OUT OF RANGE", "out of range", False), ("SHIELDED", "target shielded", False),
           ("TOO BIG", "size exceeded", False), ("TOO SMALL", "size insufficient", False),
           ("NO MATERIAL", "no material", False), ("NO SURFACE", "surface invalid", False),
           ("IN TOW", "target in tow", True), ("LOCKED", "target locked", True),
           ("TARGET VALID", "target valid", True), ("SURFACE VALID", "surface valid", True),
           ("NO TARGET", "no target", False))         # last: the other head may have one
+_HEADS = ("NO TARGET", "NO MATERIAL", "NO SURFACE", "SURFACE VALID", "SHIELDED")     # a scraper head's
 GOOD = {name: ok for name, _w, ok in STATES}
 _BUSY = (("PRINTING", "fabricating cargo box"), ("PRINTING", "filling box in progress"),
          ("EJECTING", "ejecting"), ("BLOCKED", "blocked"), ("FULL", "filler station full"),
@@ -178,11 +180,10 @@ RATIO = 9 / 16           # a text's height counts more sideways: boxes are fract
 
 LABELS = (("salvage_depot", ("depot", "total internal storage"), _pair),
           ("salvage_yield", ("target yield",), _amount),
-          ("salvage_volume", ("volume",), _amount),
-          ("salvage_left", ("remaining salvage", "remaining hull"), _percent))
+          ("salvage_volume", ("volume",), _amount))
 _MARKER = ("salvage", "salvage claim", "wreckage", "debris", "target")
-KEYS = tuple(k for k, _w, _v in LABELS) + ("salvage_efficiency", "salvage_heads", "salvage_rate", "salvage_distance", "salvage_state",
-                                           "salvage_printer", "salvage_structural")
+KEYS = tuple(k for k, _w, _v in LABELS) + ("salvage_left", "salvage_efficiency", "salvage_heads", "salvage_rate", "salvage_distance", "salvage_state",
+                                           "salvage_printer", "salvage_structural", "salvage_mass")
 
 
 def read(found, aim=(0.5, 0.5)):
@@ -204,28 +205,82 @@ def read(found, aim=(0.5, 0.5)):
             out["salvage_heads"] = tuple(heads)
     low = [re.sub(r"[^a-z ]", "", t.lower()) for t, _, _ in found]
     squeezed = [t.replace(" ", "") for t in low]
-    for name, words, _ok in STATES:
-        if any(words.replace(" ", "") in t for t in squeezed):
-            out["salvage_state"] = name
-            break
+    states = [(not ok, i, name) for i, (name, words, ok) in enumerate(STATES)
+              if any(words.replace(" ", "") in t for t in squeezed)]
+    if states:                          # each head has one: one that can work comes first
+        out["salvage_state"] = min(states)[2]
     for name, words in _BUSY:
         if any(words.replace(" ", "") in t for t in squeezed):
             out["salvage_printer"] = name
             break
     if any(w in t for t in squeezed for w in ("disintegrationfield", "fracturefield", "structuralsalvage")):
         out["salvage_structural"] = True
+        if "salvage_yield" not in out:
+            y = _field_yield(found)
+            if y is not None:
+                out["salvage_yield"] = y
+    mass = _mass(found)
+    if mass is not None:
+        out["salvage_mass"] = mass
     rate = _rate(found)
     if rate is not None:
-        # the marks around the number can read as digits ("10.00=" for 0.00)
+        # the marks around the number can read as digits ("10.07" for 0.07): a ship
+        # with a small depot (Vulture: up to 3 cSCU/s seen) doesn't reach 10
+        cap = (out.get("salvage_depot") or (0, None))[1]
+        if cap and cap <= 20 and 0.1 <= rate < 0.2:
+            rate -= 0.1
         out["salvage_rate"] = 0.0 if out.get("salvage_state") == "NO TARGET" else rate
+    if out.get("salvage_structural") and out.get("salvage_state") in _HEADS:
+        del out["salvage_state"]        # the heads are greyed out: it's not about the field
     d = _distance(found, aim)
     if d is not None:
         out["salvage_distance"] = d
     return out
 
 
+def _field_yield(found):
+    """SCU the fracture field's target gives: "1.5SCU" under its name, in the
+    middle of the screen (Vulture)."""
+    for text, _s, (x0, y0, x1, y1) in found:
+        m = re.fullmatch(_N + _UNIT, text.strip(), re.I)
+        if m and 0.3 < (x0 + x1) / 2 < 0.7 and 0.25 < (y0 + y1) / 2 < 0.8:
+            return _scu(*m.groups())
+    return None
+
+
+_TONNES = re.compile(r"(?:^|[%\s])" + _N + r"\s*t(?=\s|OFF|ON|$)")
+
+
+def _mass(found):
+    """Tonnes of what's aimed at, under the salvage tool's name at the top middle."""
+    for text, _s, (x0, y0, x1, y1) in found:
+        m = _TONNES.search(text.strip())
+        if m and 0.4 < (x0 + x1) / 2 < 0.6 and (y0 + y1) / 2 < 0.4:
+            return _num(m[1])
+    return None
+
+
+_LEFT = re.compile(r"^\W*(salvage the\b|remaining (salvage|hull))", re.I)
+
+
+def left(found):
+    """0..1 of the wreck that's left: the percentage beside the contract's
+    "Salvage the ..." in the mission panel (top right), or None."""
+    for text, _s, (x0, y0, _x1, y1) in found:
+        if _LEFT.match(text):
+            h = y1 - y0
+            near = [(abs((b + d) / 2 - (y0 + y1) / 2), v) for t, _s, (a, b, _c, d) in found
+                    if a >= x0 and -h < (b + d) / 2 - (y0 + y1) / 2 < 2.5 * h
+                    and (v := _percent(t)) is not None]
+            if near:
+                return min(near)[1]
+    return None
+
+
 def _rate(found):
-    """SCU/s, of all the scraper heads together."""
+    """SCU/s. Every scraper head shows the total of them all (Vulture: the depot
+    fills at one head's number, not at the sum). The marks beside it can read as
+    a digit before it ("10.63" for 0.63), so the lowest one counts."""
     rates = []
     for i, (text, _s, (x0, y0, x1, y1)) in enumerate(found):
         m = _RATE.search(text)
@@ -241,7 +296,7 @@ def _rate(found):
                     and abs((a + c) / 2 - (x0 + x1) / 2) < 6 * h * RATIO]
             if near:
                 rates.append(_scu(min(near)[1], *own.groups()))
-    return sum(rates) if rates else None
+    return min(rates) if rates else None
 
 
 def metres(text):
@@ -279,7 +334,13 @@ class Depot:
     salvage mode, and the boxes are printed after."""
 
     def __init__(self):
-        self.ship, self.scu, self.cap, self.at, self.structural = None, None, None, 0.0, None
+        self.ship, self.scu, self.cap, self.at = None, None, None, 0.0
+        self._kinds = set()          # what went in since it was empty: True structural, False scraped
+
+    @property
+    def structural(self):
+        """True: construction material, False: scraped (RMC), None: both, or not known."""
+        return next(iter(self._kinds)) if len(self._kinds) == 1 else None
 
     def update(self, ship, sc, now=None):
         if ship and ship != self.ship:
@@ -287,12 +348,18 @@ class Depot:
             self.ship = ship
         got = sc.get("salvage_depot")
         if got is not None:
+            # the tool in use says what goes in, but only while it's filling:
+            # picking the fracture field doesn't change what's there already
+            kind = (True if sc.get("salvage_structural") else
+                    False if sc.get("salvage_efficiency") is not None else None)
+            if got[0] < 0.05:
+                self._kinds = set()
+            elif kind is not None and self.scu is None:
+                self._kinds = {True, False} if kind else {False}
+            elif kind is not None and got[0] > self.scu + 0.04:
+                self._kinds.add(kind)
             self.scu, self.at = got[0], time.time() if now is None else now
             self.cap = got[1] or self.cap
-        if sc.get("salvage_structural"):
-            self.structural = True
-        elif sc.get("salvage_efficiency") is not None:
-            self.structural = False              # the scraper's reading
 
 
 DEPOT = Depot()
@@ -340,6 +407,140 @@ def wreck(missions):
             c = _CLAIM.search(title)
             return Wreck(ship.strip(), place, c and c[1], m.id, not locate)
     return None
+
+
+# ---- the work on it ----------------------------------------------------------------
+TICK_S = 15              # scraping, the game logs the objective about every second
+PACE_S = 180             # the time left goes by this much of the latest work
+KEEP_S = 30 * 60         # a finished wreck stays: it's broken up up to 16 min after (seen)
+NEXT_S = 10 * 60         # ... with another contract waiting
+_DESTROYED = re.compile(r"<Vehicle Destroyed> Vehicle '[^']*' \[(?P<id>\d+)\] class '(?P<cls>\w+?)_Unmanned_Salvage'"
+                        r".*?reason \[(?P<why>\w+)\] level \[\d\] -> \[2\].*? killer '(?P<killer>[^']*)'")
+
+
+class Job:
+    """One wreck: how long it's been worked on, and how it ended. Times are the log's."""
+
+    def __init__(self, w, mission=None):
+        self.wreck, self.mission = w, mission       # mission: missions.Mission, for what it pays
+        self.work = 0.0          # seconds of scraping
+        self.last = None         # the latest sign of it
+        self.done = None         # when the contract was completed
+        self.broken = None       # when the hull came apart
+        self.end = None          # "BROKEN UP", or "DESTROYED": it blew up
+        self._seen = []          # [(work, 0..1 left)], one for each new percentage
+        self._odd = None         # (0..1, when): a percentage that doesn't follow, until it's read again
+
+    def tick(self, at):
+        if self.last is not None and 0 <= at - self.last <= TICK_S:
+            self.work += at - self.last
+        self.last = at
+
+    def sample(self, left, now=None):
+        """What's left (0..1) as read off the screen."""
+        if left is None or self.done:
+            return
+        now = time.time() if now is None else now
+        if self._seen:
+            before = self._seen[-1][1]
+            if left == before:
+                self._odd = None
+                return
+            if not 0 < before - left <= 0.15:       # it only goes down, bit by bit: a misread?
+                if self._odd is None or abs(self._odd[0] - left) > 0.02:
+                    self._odd = (left, now)
+                if now - self._odd[1] < 7:          # (it's read every 3 s)
+                    return
+                self._seen = []
+        self._odd = None
+        self._seen.append((self.work, left))
+
+    def scraping(self, now=None):
+        """True while hull is coming off, False: it was, None: not begun."""
+        if not self.work:
+            return None
+        return not self.done and (time.time() if now is None else now) - self.last <= TICK_S
+
+    def seconds_left(self):
+        """Seconds of scraping still to go at the latest pace, or None. The
+        contract is completed at about 0 % (seen on a Scorpius Antares)."""
+        if not self._seen or self.done:
+            return None
+        at, left = self._seen[-1]
+        since = next(((w, v) for w, v in self._seen if at - w <= PACE_S), None)
+        if since is None or at - since[0] < 45 or since[1] - left < 0.05:
+            since = (0.0, 1.0)                      # too little of it read: since the start
+        took, gone = at - since[0], since[1] - left
+        if took < 20 or gone < 0.03:
+            return None
+        return max(0.0, left * took / gone - (self.work - at))
+
+
+def _tokens(s):
+    return {t for t in re.split(r"[^a-z0-9]+", s.lower()) if t and t != "gs"}
+
+
+class Jobs:
+    """The wrecks of this session, from Game.log. LogExtras holds the lock."""
+
+    def __init__(self):
+        self.open = {}           # mission id -> Job
+        self.last = None         # the Job finished last
+
+    def tick(self, m, oid, at):
+        """An objective of the contract `m` was logged as in progress."""
+        o = m.objectives.get(oid)
+        if at is None or o is None or not _TASK.match(o.text.strip().rstrip(" :")):
+            return
+        job = self._job(m)
+        if job:
+            job.tick(at)
+
+    def _job(self, m):
+        w = wreck([m])
+        if w is None:
+            return None
+        job = self.open.get(m.id)
+        if job is None:
+            job = self.open[m.id] = Job(w, m)
+        job.wreck = w
+        return job
+
+    def ended(self, m, complete, at):
+        """The contract `m` is over; before it's dropped from the list."""
+        job = self._job(m)
+        self.open.pop(m.id, None)
+        if job and complete and at is not None:
+            job.done = job.last = at
+            self.last = job
+
+    def destroyed(self, line, at, player):
+        """A <Vehicle Destroyed> line: a wreck of yours came apart?"""
+        d = _DESTROYED.search(line)
+        if not d or at is None:
+            return
+        cls, mine = _tokens(d["cls"].split("_", 1)[-1]), bool(player) and d["killer"] == player
+        jobs = [j for j in (self.last, *self.open.values()) if j and not j.broken and j.last is not None]
+        job = next((j for j in sorted(jobs, key=lambda j: -j.last) if cls <= _tokens(j.wreck.ship)), None)
+        if job is None:
+            if not mine:
+                return                  # someone else's
+            job = self.last = Job(Wreck(d["cls"].split("_", 1)[-1].replace("_", " "), None, None, "", True))
+        job.broken = job.last = at
+        job.end = "BROKEN UP" if d["why"] == "GameRules" else "DESTROYED"
+
+    def current(self, missions, now=None):
+        """The Job to show, or None: the wreck you're scraping, else the one
+        you've just finished, else the one of the contract taken last."""
+        now = time.time() if now is None else now
+        jobs = [j for m in missions if (j := self._job(m))]
+        busy = [j for j in jobs if j.last is not None and now - j.last < 300]
+        if busy:
+            return max(busy, key=lambda j: j.last)
+        up, old = jobs[-1] if jobs else None, self.last
+        if old and now - old.last < (NEXT_S if up else KEEP_S) and not (up and (up.wreck.found or old.broken)):
+            return old
+        return up
 
 
 _PARTS = (("power_plants", "power plant"), ("shield_generators", "shield"), ("coolers", "cooler"),

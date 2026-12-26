@@ -10,6 +10,7 @@ telemetry-only behaviour. Currently tracked:
 - quantum destination and arrival (CSCItemNavigation lines)
 - the last known location (route start, arrival, location inventory)
 - contracts and their objectives (missions.MissionLog)
+- the work on a salvage contract's wreck, and its end (salvage.Jobs)
 """
 import json
 import logging
@@ -55,6 +56,7 @@ _END_MISSION = re.compile(r"<EndMission> .*?MissionId\[(?P<mid>[^\]]+)\]")
 # objective state changes; drop-offs can complete with only this line, no notification
 _OBJECTIVE = re.compile(r"<ObjectiveUpserted> .*?mission_id (?P<mid>[0-9a-f-]+) - "
                         r"objective_id (?P<oid>\S+) - state MISSION_OBJECTIVE_STATE_(?P<state>[A-Z_]+)")
+_COMPLETE = ("MISSION_STATE_COMPLETED", "CompletionType[Complete]")
 # "Creating objective marker: missionId [..], generator name [..], contract [..], contractDefinitionId[..]"
 _TEMPLATE = re.compile(r"CreateMarker> Creating objective marker: missionId \[(?P<mid>[0-9a-f-]+)\].*?"
                        r"contract \[(?P<contract>[^\]]*)\], contractDefinitionId\[(?P<tid>[0-9a-f-]+)\]")
@@ -141,6 +143,7 @@ class LogExtras:
         self.qt_arrived_at = 0.0  # time.time() of the last quantum arrival
         self.location = None      # last known place name
         self.missions.reset()
+        self.jobs = salvage.Jobs()     # the wrecks worked on
 
     def reset(self):
         with self.lock:
@@ -199,14 +202,20 @@ class LogExtras:
             log.warning("can't write %s: %s", path, e)
 
     def wreck(self):
-        """(salvage.Wreck or None, what its contract pays or None)."""
+        """(salvage.Job or None, what its contract pays or None)."""
         with self.lock:
-            missions = self._visible()
-            w = salvage.wreck(missions)
-            if w is None:
-                return None, None
-            m = next(m for m in missions if m.id == w.mission)
-            return w, (self._screen_terms().get(m.id) or {}).get("reward") or self.info.terms(m.template).reward
+            job = self.jobs.current(self._visible())
+            m = job and job.mission
+            if m is None:
+                return job, None
+            return job, (self._screen_terms().get(m.id) or {}).get("reward") or self.info.terms(m.template).reward
+
+    def _end(self, mid, complete, at):
+        """A contract is over. Call with the lock held."""
+        m = self.missions.missions.get(mid)
+        if m is not None:
+            self.jobs.ended(m, complete, at)
+        self.missions.end(mid)
 
     def whereabouts(self):
         """whereabouts.Tracker.now, or None when it isn't known (or the app is off)."""
@@ -389,6 +398,9 @@ class LogExtras:
             if m:
                 with self.lock:
                     self.missions.objective_state(m["mid"], m["oid"], m["state"])
+                    mission = self.missions.missions.get(m["mid"])
+                    if mission is not None and m["state"] == "INPROGRESS":
+                        self.jobs.tick(mission, m["oid"], line_time(line))
             return
         if "AddToPlayerDataBank>" in line:
             m = _MARKER.search(line)
@@ -415,7 +427,11 @@ class LogExtras:
             m = _END_MISSION.search(line) or _MISSION_ENDED.search(line)
             if m:
                 with self.lock:
-                    self.missions.end(m["mid"])
+                    self._end(m["mid"], any(c in line for c in _COMPLETE), line_time(line))
+            return
+        if "<Vehicle Destroyed>" in line:
+            with self.lock:
+                self.jobs.destroyed(line, line_time(line), self.player)
             return
         if "<OnInventoryStoreItem>" in line:
             m = _STORED.search(line)
@@ -474,6 +490,8 @@ class LogExtras:
                 if j:
                     self.jurisdiction = j[1]
             if text is not None:
+                if text.startswith("Contract Complete"):
+                    self._end(m["mid"], True, at)
                 self.missions.notification(text, m["mid"], m["oid"], at)
                 self._event(at, "notification", text)
 

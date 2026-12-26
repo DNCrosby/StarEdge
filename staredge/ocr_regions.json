@@ -275,7 +275,7 @@
   "max_width": 1600
  },
  "salvage": {
-  "_checked": "Vulture, scraping, no target (LIVE, 2026-12-25): depot, filler station, both heads' efficiency, cSCU/s, state and distance. Not yet seen: a target in the beam, structural salvage, other ships; there the words are the game's own (global.ini, salvage_HUD_...), where they are isn't known, so most of the screen is read (salvage.py). Pictures of what was read are kept in the state folder's salvage_shots.",
+  "_checked": "Vulture, scraping (LIVE, 2026-12-25): depot, filler station, both heads' efficiency, cSCU/s, state and distance; fracture field: yield, mass. Not yet seen: disintegrating, structural salvage, other ships; there the words are the game's own (global.ini, salvage_HUD_...), where they are isn't known, so most of the screen is read (salvage.py). Pictures of what was read are kept in the state folder's salvage_shots.",
   "when": "salvage",
   "area": "16:9",
   "box": [
@@ -292,5 +292,20 @@
   "every": 1.5,
   "ttl": 5.0,
   "max_width": 1920
+ },
+ "salvage_left": {
+  "_checked": "Vulture (LIVE, 2026-12-25), 5120x1440: '38%' beside 'Salvage the RSI Scorpius Antares' in the mission panel, x 0.95-0.98, y 0.13-0.15 of the 16:9 part.",
+  "when": "salvage",
+  "area": "16:9",
+  "box": [
+   0.78,
+   0.0,
+   1.0,
+   0.34
+  ],
+  "extract": "salvage_left",
+  "every": 3.0,
+  "ttl": 12.0,
+  "max_width": 1280
  }
 }
