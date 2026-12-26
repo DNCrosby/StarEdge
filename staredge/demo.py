@@ -25,6 +25,9 @@ ROCK = dict(mining_laser=0.62, rock_resistance=0.34, rock_instability=38.0, rock
             mining_modules=0.15, mining_items=[("GOLD (ORE)", 9.6), ("BEXALITE (RAW)", 6.3),
                                                ("INERT MATERIAL", 3.5)])
 
+WRECK = dict(salvage_depot=(9.4, 12.0), salvage_yield=6.2, salvage_volume=1640.0, salvage_left=0.63,
+             salvage_distance=38.0, salvage_rate=0.18, salvage_efficiency=0.72,
+             salvage_state="TARGET VALID", salvage_printer="PRINTING")
 
 class DemoScreen:
     """What OCR would read off the screen: scan signatures, a rock, the player
@@ -35,7 +38,7 @@ class DemoScreen:
         n = int(time.monotonic() / 5)
         return {"signature": (17925, 21500, 11475, 12000)[n % 4],
                 "players": {"shard": 412 + n % 7, "server": 58 + n % 3},
-                **ROCK}
+                **ROCK, **WRECK}
 
 
 DEMO_FLEET = {"DRAK_Cutlass_Black": 46, "MISC_Freelancer_MAX": 120, "ARGO_RAFT": 192,

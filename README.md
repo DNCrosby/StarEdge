@@ -73,6 +73,12 @@ on `windows11`.
 - With OCR, a contract's payout, time limit and pickups are read off the
   contract page when you accept it (`contract_shots` in the state folder keeps
   the last 30). Otherwise the payout is the wiki's minimum.
+- **Salvage** isn't in the game's telemetry: with OCR, the depot, the target's
+  volume and yield, the distance, the extraction rate and what's left of the
+  wreck are read off the HUD in salvage mode. The wreck is the one of your
+  contract, its facts the wiki's; box sizes and times come from the game's data.
+  This is new and not yet fitted to every cockpit: `salvage_shots` in the state
+  folder keeps the last 24 pictures of what was read, on your PC only.
 - **Player counts** are read when you ask: **Ctrl+-**, REFRESH on the Edge's HUD
   page, or the button on the Status tab (needs OCR). The game shows them only
   with `r_displayinfo 3`, so StarEdge types that into the game's console, reads
@@ -111,7 +117,7 @@ fifth button, HUD, is always there.
 |---|---|
 | **FLIGHT**: compass / quantum strip, speed, G, shields and hull, vertical speed, altimeters | ![FLIGHT](docs/edge_flight.png) |
 | **MINING**: ore hold, laser and rock (with OCR), where minerals sell best | ![MINING](docs/edge_mining.png) |
-| **SALVAGE**: ship status, who buys RMC / CMAT / scrap | ![SALVAGE](docs/edge_salvage.png) |
+| **SALVAGE**: the depot and boxes still to print, the wreck, your speed, who buys RMC / CMAT / scrap | ![SALVAGE](docs/edge_salvage.png) |
 | **MARKET**: the UEX cargo market | *the same page as on foot* |
 
 | On foot | |
@@ -131,12 +137,13 @@ fifth button, HUD, is always there.
 - **MARKET** compares your cargo ships (Options > Cargo fleet): tap one to plan
   for it, drag the row left or right (or touch the arrow at its end) to see the
   others, biggest hold first.
-- **HIT** flashes when the shields or hull drop. Shields that go down because
+- **HIT** flashes when the shields or hull drop: blue while the shields take it,
+  red when they're down, or depleted on the side that was hit. Shields that go down because
   you switched them off, changed to NAV or powered the ship down don't count.
 - **Without the game** touch the label above the buttons for the ship or the on-foot pages. Prices work; the
   instruments are blank.
 - **Until you pick, the Edge picks:** the ship's job seated (MINING in a
-  Prospector, MOLE, Golem…, SALVAGE in a Vulture, Reclaimer, Fortune, else
+  Prospector, MOLE, Golem…, SALVAGE in a Vulture, Reclaimer, Fortune, Moth, Salvation, else
   FLIGHT), the market on foot. Each side keeps its own pick.
 - **Touch buttons** go on the left or right, or away (Options). Set
   Star Citizen to **borderless window**: in the other modes a touch pulls the
