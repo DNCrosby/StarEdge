@@ -273,5 +273,24 @@
   "every": 2.0,
   "ttl": 6.0,
   "max_width": 1600
+ },
+ "salvage": {
+  "_checked": "Vulture, scraping, no target (LIVE, 2026-12-25): depot, filler station, both heads' efficiency, cSCU/s, state and distance. Not yet seen: a target in the beam, structural salvage, other ships; there the words are the game's own (global.ini, salvage_HUD_...), where they are isn't known, so most of the screen is read (salvage.py). Pictures of what was read are kept in the state folder's salvage_shots.",
+  "when": "salvage",
+  "area": "16:9",
+  "box": [
+   0.06,
+   0.06,
+   0.94,
+   0.97
+  ],
+  "aim": [
+   0.5,
+   0.5
+  ],
+  "extract": "salvage",
+  "every": 1.5,
+  "ttl": 5.0,
+  "max_width": 1920
  }
 }

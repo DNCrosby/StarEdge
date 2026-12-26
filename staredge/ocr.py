@@ -19,7 +19,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import mininglaser
+from . import mininglaser, salvage
 from .paths import CONFIG_DIR, STATE_DIR
 from .screen import GameWindow, is_blank
 
@@ -72,6 +72,7 @@ WHEN = {
     "foot": lambda s: s.live and not s.seated,
     # the mining head on (5.0 operator mode), seated
     "mining": lambda s: s.in_vehicle and s.seated and s.operator_mode == "MINING",
+    "salvage": lambda s: s.in_vehicle and s.seated and s.operator_mode == "SALVAGE",
     # scan mode (5.0 operator mode), seated
     "scan": lambda s: s.in_vehicle and s.seated and s.operator_mode == "SCANNING",
     "always": lambda s: s.live,
@@ -661,6 +662,30 @@ class ScreenExtras:
 SCAN_SHOTS, SCAN_KEEP = STATE_DIR / "scan_shots", 30
 
 
+SALVAGE_SHOTS, SALVAGE_KEEP, SALVAGE_EVERY_S = STATE_DIR / "salvage_shots", 24, 20
+_salvage_shot = 0.0
+
+
+def keep_picture(img, texts, got):
+    """In salvage mode, now and then a picture of what was read and the words
+    found on it: the last SALVAGE_KEEP, in the state folder, to fit the reading
+    to a cockpit it doesn't suit. They stay on this PC."""
+    global _salvage_shot
+    now = time.monotonic()
+    if now - _salvage_shot < SALVAGE_EVERY_S and _salvage_shot:
+        return
+    _salvage_shot = now
+    try:
+        SALVAGE_SHOTS.mkdir(parents=True, exist_ok=True)
+        name = SALVAGE_SHOTS / time.strftime("%Y%m%d-%H%M%S")
+        img.convert("RGB").save(name.with_suffix(".jpg"), quality=88)
+        name.with_suffix(".txt").write_text(f"{got}\n" + "\n".join(texts), encoding="utf-8")
+        for old in sorted(SALVAGE_SHOTS.glob("*"))[:-2 * SALVAGE_KEEP]:
+            old.unlink(missing_ok=True)
+    except OSError as e:
+        log.debug("salvage: can't keep the picture: %s", e)
+
+
 class ScreenReader(threading.Thread):
     """Reads the configured regions while their `when` holds."""
 
@@ -735,6 +760,11 @@ class ScreenReader(threading.Thread):
             down = [t for t, _, b in sorted(found, key=lambda f: f[2][1] + f[2][3])]
             return (mininglaser.module_bonus(down) if any("MODULE" in t.upper() for t in texts)
                     else None), texts, {}
+        if cfg.get("extract") == "salvage":
+            (bx0, by0, bx1, by1), (ax, ay) = cfg["box"], cfg.get("aim", (0.5, 0.5))
+            got = salvage.read(found, ((ax - bx0) / (bx1 - bx0), (ay - by0) / (by1 - by0)))
+            keep_picture(img, texts, got)
+            return len(got) or None, texts, got
         if cfg.get("extract") == "fields":
             got = fields(found, cfg.get("fields", {}), cfg.get("none", ()))
             # 'NO DATA' counts as a read (0 values): it clears the last rock

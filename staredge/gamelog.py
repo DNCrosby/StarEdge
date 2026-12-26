@@ -24,7 +24,7 @@ from .loadout import Loadout
 from .missions import MissionLog
 from .paths import STATE_DIR
 from .contractinfo import ContractInfo, clean_title
-from . import bigship, whereabouts
+from . import bigship, salvage, whereabouts
 from .plan import CargoLookup, MissionPrefs, Route, plan_route
 
 log = logging.getLogger(__name__)
@@ -197,6 +197,16 @@ class LogExtras:
             self._haul = (path, write, now)
         except OSError as e:
             log.warning("can't write %s: %s", path, e)
+
+    def wreck(self):
+        """(salvage.Wreck or None, what its contract pays or None)."""
+        with self.lock:
+            missions = self._visible()
+            w = salvage.wreck(missions)
+            if w is None:
+                return None, None
+            m = next(m for m in missions if m.id == w.mission)
+            return w, (self._screen_terms().get(m.id) or {}).get("reward") or self.info.terms(m.template).reward
 
     def whereabouts(self):
         """whereabouts.Tracker.now, or None when it isn't known (or the app is off)."""

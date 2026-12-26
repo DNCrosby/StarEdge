@@ -70,6 +70,7 @@ HIT_PULSE_HZ = 3
 HIT_DROP = 0.01           # a shield or hull drop this big (0..1) is a hit
 SHIELD_SWITCH_S = 3.0     # shield drops don't count as hits this long after the
                           # generators are switched (or at all while they're off)
+SHIELD_DOWN = 0.01        # a shield, or one side of it, at or under this is depleted
 SHIELD_CONFIRM_S = 0.8    # a shield or hull drop is a hit only if nothing was
                           # switched within this long after it (SCM -> NAV and power
                           # off drop the readings a frame or so before the power shows)
@@ -274,6 +275,7 @@ class View:
         self.hit_at = -1e9             # last shield / hull hit (monotonic s)
         self._gens = None              # shield generators powered, last seen
         self._gens_at = -1e9           # when that last changed
+        self._hull_hit = -1e9          # last hull drop (monotonic s)
         self._shield_drop = None       # a shield drop waiting to count as a hit
         self._drop_from = ""
         self._plant = None             # ship powered, last seen
@@ -297,7 +299,7 @@ class View:
 
     @property
     def hit_flash(self):
-        """0..1 strength of the red HIT flash over the whole Edge (every page,
+        """0..1 strength of the HIT flash over the whole Edge (every page,
         while you're in a vehicle), or 0."""
         if not self.flying or self.s.power("powerplants") is False:
             return 0.0                      # not in a vehicle, or it's powered off
@@ -308,6 +310,26 @@ class View:
         pulse = 0.55 + 0.45 * math.cos(age * 2 * math.pi * HIT_PULSE_HZ)
         fade = 1.0 if lit else 1 - age / HIT_FLASH_S
         return max(0.0, pulse * fade)
+
+    @property
+    def hit_shielded(self):
+        """The shields took the hit (a blue flash), or they're down, all of
+        them or on the side that was hit (red). A side that's down has nothing
+        left to drop, so with one down, damage to the hull, or a HIT light with
+        no side dropping, is taken to have come in there."""
+        s, now = self.s, time.monotonic()
+        level, faces = s.shield_level, self.shields.fracs()
+        if (s.power("shield_generators") is False or getattr(s, "nav_mode", False)
+                or (level is None and not faces) or (level is not None and level <= SHIELD_DOWN)):
+            return False
+        if not faces:
+            return True
+        down = [f <= SHIELD_DOWN for f in faces]
+        recent = SHIELD_CONFIRM_S + HIT_FLASH_S
+        struck = [d for d, at in zip(down, self.shields.hit) if now - at <= recent]
+        if not struck or now - self._hull_hit <= recent:
+            return not any(down)
+        return not any(struck)
 
     def update(self, s, now=None):
         now = time.monotonic() if now is None else now
@@ -336,6 +358,9 @@ class View:
         # the power shows off, so it's a hit only if nothing was switched since
         settled = plant is not False and now - self._gens_at >= SHIELD_SWITCH_S
         shield_hits = settled and gens is not False and not getattr(s, "nav_mode", False)
+        if (settled and hull is not None and self._last_hull is not None
+                and self._last_hull - hull >= HIT_DROP):
+            self._hull_hit = now
         if not settled:
             self._shield_drop = None
         elif self._shield_drop is None:
@@ -774,6 +799,12 @@ def fit(p, s, px, max_w, min_px=60):
             break
         px -= 6
     return px
+
+
+def chip_width(p, label, px=30):
+    """How wide chip() draws it."""
+    p.setFont(font(px))
+    return p.fontMetrics().horizontalAdvance(label) + 44
 
 
 def chip(p, x, y, label, color, filled=True, h=64, px=30):
@@ -2894,7 +2925,8 @@ def paint(p, w, h, view):
             row, step = view.fleet_row
             view.fleet_row = inner.mapRect(row), step * inner.m11()
         draw_rail(p, view)
-    draw_hit(p, view.hit_flash)
+    k = view.hit_flash
+    draw_hit(p, k, k > 0 and view.hit_shielded)
     draw_toast(p, edgectl.current_toast())
 
 
@@ -2994,13 +3026,14 @@ def draw_page(p, w, h, view):
     return False
 
 
-def draw_hit(p, k):
-    """Shields or hull hit: the whole screen flashes semi-transparent red
-    with a big HIT across it. k: 0..1 strength."""
+def draw_hit(p, k, shielded=False):
+    """Shields or hull hit: the whole screen flashes semi-transparent, blue
+    when the shields took it and red when they're down (hit_shielded), with a
+    big HIT across it. k: 0..1 strength."""
     if k <= 0:
         return
-    p.fillRect(QRectF(0, 0, W, H), QColor(229, 40, 40, int(120 * k)))
-    p.setPen(QPen(QColor(255, 60, 60, int(255 * k)), 10))
+    p.fillRect(QRectF(0, 0, W, H), QColor(*((30, 110, 240) if shielded else (229, 40, 40)), int(120 * k)))
+    p.setPen(QPen(QColor(*((80, 160, 255) if shielded else (255, 60, 60)), int(255 * k)), 10))
     p.setBrush(Qt.NoBrush)
     p.drawRect(QRectF(5, 5, W - 10, H - 10))
     text(p, W / 2, H / 2, "HIT", 420, QColor(255, 255, 255, int(235 * k)))

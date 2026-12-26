@@ -33,7 +33,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QTabWidget  # noqa: E402
 
 from staredge import app as appmod  # noqa: E402
 from staredge import edge, edge_pages, edgectl, overlay, scanhud, serverhud  # noqa: E402
-from staredge.demo import ROCK, DemoFeed, demo_extras, route_model  # noqa: E402
+from staredge.demo import ROCK, WRECK, DemoFeed, demo_extras, route_model  # noqa: E402
 from staredge.state import GameState  # noqa: E402
 from staredge.telemetry import Schema, ensure_schema  # noqa: E402
 
@@ -92,6 +92,21 @@ def scan_model(uex):
 
 
 # ---- pictures ----------------------------------------------------------------
+def claim():
+    """A salvage contract, for the salvage page."""
+    from staredge.salvage import Wreck, facts
+    w = Wreck("Aegis Redeemer", "CRU-L1 Ambitious Dream Station", "28269", "demo", True)
+    facts.get(w.ship)                       # looked up in the background
+    end = time.time() + 15
+    while facts.get(w.ship) is None and time.time() < end:
+        time.sleep(0.2)
+    # (location, route... : none, as LogExtras without a contract to haul)
+    ex = demo_extras()
+    ex.wreck = lambda: (w, None)
+    ex.info.enabled = True
+    return ex
+
+
 def shot(schema, uex, catalog, at, page, ship="DRAK_Cutlass_Black", mode=None, screen=None):
     """One Edge page with its touch buttons."""
     state = GameState()
@@ -108,7 +123,7 @@ def shot(schema, uex, catalog, at, page, ship="DRAK_Cutlass_Black", mode=None, s
         state.apply(f)
         s = state.snapshot()
         s.screen, s._extras = dict(screen or {}), (
-            gear() if page == "loadout" else edgectl.extras if page == "market" else None)
+            gear() if page == "loadout" else claim() if page == "salvage" else edgectl.extras if page == "market" else None)
         serverhud._last_sample = 0.0
         serverhud.sample(s)
         edgectl.mode(s)
@@ -290,7 +305,7 @@ def main():
     players = {"players": {"shard": 412, "server": 58}}
     pages = {"flight": dict(at=21, page="flight"),
              "mining": dict(at=50, page="mining", ship="MISC_Prospector", mode="MINING", screen=ROCK),
-             "salvage": dict(at=41, page="salvage", ship="DRAK_Vulture", mode="SALVAGE"),
+             "salvage": dict(at=41, page="salvage", ship="DRAK_Vulture", mode="SALVAGE", screen=WRECK),
              "market": dict(at=2, page="market"), "loadout": dict(at=2, page="loadout"),
              "place": dict(at=2, page="place"), "vitals": dict(at=2, page="vitals"),
              "hud": dict(at=30, page="hud", screen=players)}

@@ -2,14 +2,14 @@
 flight instruments and the market that live in edge.py:
 
 seated   MINING   ship status, and where each mineral sells best in this system
-         SALVAGE  ship status, and who buys RMC, construction materials, scrap
+         SALVAGE  the depot and the boxes still to print, the wreck, who buys it
 on foot  LOADOUT  weapons and their magazines, spare magazines, medpens, armour
          PLACE    where you are, what UEX knows is here, and your own map of it
          VITALS   health, O2, food, water, body temperature, heart, money, outside
 
-What the game doesn't send isn't shown: telemetry has no rock scan, no
-salvage beam state and no rounds left, so the mining and salvage pages are
-about the ship and the money, and the loadout counts magazines, not rounds.
+What the game doesn't send isn't shown: telemetry has no rock scan, nothing of
+the salvage beam and no rounds left, so the mining and salvage pages read the
+HUD (ocr.py, salvage.py), and the loadout counts magazines, not rounds.
 Prices are UEX's (the same `commodities_prices_all` the market uses).
 Maps are yours: put a picture in the config folder's maps/ (StarEdge > Open config folder) named after the
 place (new_babbage.png, port_tressler.jpg, ...).
@@ -23,10 +23,10 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtCore import QPointF
 from PySide6.QtGui import QBrush, QColor, QImage, QLinearGradient, QPen
 
-from . import itemart, mininglaser, scanhud
+from . import itemart, mininglaser, salvage, scanhud
 from . import situation as layout
 from .edge import (ACCENT, ALERT, BG, DIM, EDGE, H, INFO, MUTED, ON, PANEL, TEXT, W, WARN,
-                   chip, drum_glass, drum_housing, draw_dial, draw_instrument, draw_roller, elide, fit, low_zones, panel,
+                   board_frame, chip, chip_width, drum_glass, drum_housing, draw_dial, draw_instrument, draw_roller, elide, fit, low_zones, panel,
                    scroll_text, short_place, text, wheel_body, wheel_shade)
 from .ledfont import led_elide, led_text, led_width
 from .paths import CONFIG_DIR
@@ -79,58 +79,6 @@ def gauge(p, cx, cy, rad, frac, color, label, value, zones=(), value_color=None)
 
 
 # ---- seated: the ship, for mining and salvage ----------------------------------
-def ship_panel(p, r, s, job):
-    """Ship name, whether the mining / salvage head is on, hull, shields and
-    fuel, speed and height, and any warning lights."""
-    panel(p, r)
-    x0 = r.left() + 28
-    name = (s.ship_name or "SHIP").upper()
-    text(p, x0, r.top() + 44, elide(p, name, 36, r.width() - 56, True), 36, TEXT, "l")
-    om = s.operator_mode
-    on = om == job.upper()
-    label = f"{job.upper()} {'ON' if on else 'OFF'}" if om else f"{job.upper()} ?"
-    cw = chip(p, x0, r.top() + 82, label, ON if on else MUTED, filled=on, h=54, px=26)
-    if om and not on:
-        text(p, x0 + cw + 18, r.top() + 109, om.replace("_", " ").lower(), 24, DIM, "l",
-             bold=False)
-    hull, sh = s.hull, s.shield_level
-    h2 = layout.ratio(s.instrument("hydrogen_fuel"))
-    qt = s.qt_fuel
-    qt = layout.ratio(qt[0]) if qt else None
-    cells = (("HULL", hull, low_zones(0.5, 0.25)), ("SHIELDS", sh if sh is None or sh <= 1.0001
-                                                    else None, low_zones(0.4, 0.15)),
-             ("H₂", h2, low_zones(0.25, 0.10)), ("QT FUEL", qt, low_zones(0.25, 0.10)))
-    cw = (r.width() - 40) / 4
-    rad = min(70, cw / 2 - 16)
-    cy = r.top() + 300
-    for i, (lab, v, zones) in enumerate(cells):
-        cx = r.left() + 20 + cw * (i + 0.5)
-        col = ALERT if v is not None and v < zones[0][1] else \
-            WARN if v is not None and v < zones[1][1] else ACCENT
-        gauge(p, cx, cy, rad, v, col, lab, "—" if v is None else f"{v * 100:.0f}%",
-              value_color=col if col is not ACCENT else None)
-    y = r.top() + 470
-    spd, ralt = s.speed, s.radar_altitude
-    text(p, x0, y, "SPEED", 22, MUTED, "l")
-    text(p, x0, y + 50, "—" if spd is None else f"{spd:,.0f} m/s", 44, TEXT, "l", mono=True)
-    mid = r.left() + r.width() / 2 + 10
-    text(p, mid, y, "RADAR ALT", 22, MUTED, "l")
-    low = ralt is not None and ralt < 50 and not s.landed
-    text(p, mid, y + 50, "—" if ralt is None or ralt > 20000 else f"{ralt:,.0f} m", 44,
-         WARN if low else TEXT, "l", mono=True)
-    lights = []
-    for key, lab in (("pwr", "PWR"), ("cool", "COOL"), ("shld", "SHLD"), ("thr", "THR"),
-                     ("hit", "HIT"), ("prox", "PROX"), ("qdrv", "QDRV")):
-        a = s.annunciator(key) or ""
-        if a.startswith(("MINOR", "MAJOR")):
-            lights.append((lab, ALERT if a.startswith("MAJOR") else WARN))
-    x = x0
-    for lab, col in lights:
-        x += chip(p, x, r.bottom() - 82, lab, col, h=52, px=24) + 12
-    if not lights:
-        text(p, x0, r.bottom() - 56, "no warning lights", 22, DIM, "l", bold=False)
-
-
 def sales_note(at):
     if not at:
         return "UEX"
@@ -265,12 +213,12 @@ def sell_strip(p, r, uex):
                   DIM if sale.age_s > OLD_PRICE_S else ON)
 
 
-def draw_hold(p, r, hold):
-    """The ore hold: a tank filling up from the bottom with its scale, and
-    the SCU on a rolling counter."""
+def fill_tank(p, r, name, hold):
+    """A panel with a tank at its left, filling up from the bottom with its
+    scale. Returns (the tank, 0..1 or None)."""
     panel(p, r)
     tank = QRectF(r.left() + 30, r.top() + 70, 130, r.height() - 100)
-    text(p, tank.center().x(), r.top() + 40, "ORE HOLD", 28, MUTED)
+    text(p, tank.center().x(), r.top() + 40, name, 28, MUTED)
     drum_housing(p, tank, 12)
     wheel_body(p, tank, True)
     frac = None
@@ -296,6 +244,12 @@ def draw_hold(p, r, hold):
             text(p, tank.right() + 14, y, f"{i * 10}%", 22, MUTED, "l", bold=False)
     wheel_shade(p, tank, True)
     drum_glass(p, tank)
+    return tank, frac
+
+
+def draw_hold(p, r, hold):
+    """The ore hold: its tank, and the SCU on a rolling counter."""
+    tank, frac = fill_tank(p, r, "ORE HOLD", hold)
     x = tank.right() + 90
     text(p, x, r.top() + 110, "SCU", 24, MUTED, "l")
     if hold:
@@ -422,6 +376,11 @@ def draw_mining_ship(p, r, s, sc):
         draw_roller(p, r.right() - 28, r.top() + 150, mass, 40, TEXT, digits=6)
     else:
         text(p, r.right() - 28, r.top() + 150, "—", 60, DIM, "r")
+    ship_dials(p, r, s, r.bottom() - 110)
+
+
+def ship_dials(p, r, s, cy):
+    """Hull, shields, hydrogen and quantum fuel in a row; nothing read: at 0."""
     hull, sh = s.hull, s.shield_level
     h2 = layout.ratio(s.instrument("hydrogen_fuel"))
     qt = s.qt_fuel
@@ -431,7 +390,6 @@ def draw_mining_ship(p, r, s, sc):
              ("H₂", h2, low_zones(0.25, 0.10)), ("QT", qt, low_zones(0.25, 0.10)))
     cw = (r.width() - 40) / 4
     rad = min(56, cw / 2 - 14)
-    cy = r.bottom() - 110
     for i, (lab, v, zones) in enumerate(cells):
         cx = r.left() + 20 + cw * (i + 0.5)
         col = ALERT if v is not None and v < zones[0][1] else \
@@ -440,55 +398,259 @@ def draw_mining_ship(p, r, s, sc):
               value_color=DIM if v is None else col if col is not ACCENT else None)
 
 
-def sale_row(p, x, y, w, sale):
-    text(p, x, y + 16, sale.code, 26, ACCENT, "l", mono=True)
-    text(p, x + 110, y + 16, elide(p, sale.name, 24, 260, True), 24, TEXT, "l")
-    old = sale.age_s > OLD_PRICE_S
-    pw = text(p, x + w, y + 16, price(sale.price), 32, DIM if old else ON, "r", mono=True)
-    where = short_place(sale.where) + (f" · {sale.age_s / 86400:.0f} d old" if old else "")
-    text(p, x + w - pw - 20, y + 16, elide(p, where, 22, w - pw - 420), 22, MUTED, "r",
-         bold=False)
-    if sale.next_price:
-        nxt = f"{price(sale.next_price)} {short_place(sale.next_where)}"
-        more = f" · {sale.places} places" if sale.places > 2 else ""
-        text(p, x + w, y + 44, elide(p, nxt + more, 18, w - 110), 18, DIM, "r", bold=False)
+def metres_text(v):
+    """A distance to the wreck: (number, unit)."""
+    if v < 1000:
+        return f"{v:,.0f}", "m"
+    return (f"{v / 1000:,.1f}", "km") if v < 1e5 else (f"{v / 1000:,.0f}", "km")
+
+
+def _root(v, top):
+    """0..1 on a square-root scale: the small values, where it matters, spread out."""
+    return math.sqrt(min(1.0, max(0.0, v) / top))
+
+
+REACH_M = 500                     # the distance dial's end (farther pins it)
+SPEEDS = (200, 1200)              # m/s, SCM and top: the speed dial of a ship whose own aren't known
+RATE_MAX = 1.0                    # SCU/s, the extraction dial's end (it shows cSCU/s, as the HUD does)
+SALVAGE_CODE = {"RMC": 0, "CMAT": 1, "SCRA": 2}
+BUYERS_H = 330
 
 
 def draw_salvage(p, view):
+    """The depot and what's still to be printed, the wreck and the readings off
+    the HUD, the ship, and a small board of who buys it."""
     s, uex = view.s, view.uex
-    left = QRectF(M, M, 700, H - 2 * M)
-    ship_panel(p, left, s, "salvage")
-    r = QRectF(left.right() + GAP, M, W - M - left.right() - GAP, H - 2 * M)
+    sc = getattr(s, "screen", None) or {}
+    ship = getattr(s, "ship_class", None)
+    salvage.DEPOT.update(ship, sc)
+    system, sales, at = uex.sales("salvage") if uex is not None else (None, [], None)
+    prices = {x.code: x.price for x in sales}
+    h = H - 2 * M
+    left = QRectF(M, M, 560, h)
+    right = QRectF(W - M - 620, M, 620, h)
+    mid = QRectF(left.right() + GAP, M, right.left() - left.right() - 2 * GAP, h)
+    wreck_h = 252
+    draw_depot(p, left, salvage.DEPOT, salvage.rig(ship), prices)
+    draw_wreck(p, QRectF(mid.left(), mid.top(), mid.width(), wreck_h), s, sc, salvage.rig(ship), prices)
+    draw_salvage_dials(p, QRectF(mid.left(), mid.top() + wreck_h + GAP, mid.width(), h - wreck_h - GAP), s, sc)
+    draw_salvage_ship(p, QRectF(right.left(), right.top(), right.width(), h - BUYERS_H - GAP), s)
+    draw_buyers(p, QRectF(right.left(), right.bottom() - BUYERS_H, right.width(), BUYERS_H), uex, system, sales, at)
+
+
+def worth(scu, prices, structural=None):
+    """[(text, code)]: what this much sells for at best. Which material it is
+    isn't on the HUD: RMC from scraping, CMAT from structural salvage; both when
+    it isn't known."""
+    codes = ("RMC", "CMAT") if structural is None else ("CMAT",) if structural else ("RMC",)
+    return [(f"{scu * prices[c]:,.0f}", c) for c in codes if c in prices]
+
+
+def draw_depot(p, r, depot, rig, prices):
+    """What the ship has collected, and the boxes still to be printed from it."""
+    read = depot.scu is not None
+    cap = depot.cap
+    fill_tank(p, QRectF(r.left(), r.top(), r.width(), r.height()), "DEPOT",
+              (depot.scu, cap) if read and cap else None)
+    x, xr = r.left() + 250, r.right() - 30
+    age = time.time() - depot.at
+    if read:
+        draw_roller(p, xr, r.top() + 130, depot.scu, 48, TEXT, digits=4)
+        text(p, xr, r.top() + 196, (f"{depot.scu:,.1f} of {cap:,.0f} SCU" if cap else f"{depot.scu:,.1f} SCU, size not read")
+             + ("" if age < 60 else f" · {age / 60:.0f} min ago" if age < 5400
+                else f" · {age / 3600:.0f} h ago"), 22, MUTED, "r", bold=False)
+    else:
+        text(p, xr, r.top() + 130, "—", 70, DIM, "r")
+        text(p, xr, r.top() + 196, "not read yet", 22, DIM, "r", bold=False)
+    p.setPen(QPen(EDGE, 2))
+    p.drawLine(QPointF(x, r.top() + 236), QPointF(xr, r.top() + 236))
+    led_text(p, x, r.top() + 270, "STILL TO PRINT", 24, ACCENT)
+    if read and rig:
+        boxes, rest, secs = salvage.to_print(depot.scu, rig)
+        led_text(p, xr, r.top() + 330, f"{boxes}", 62, ON if boxes else DIM, "r")
+        text(p, x, r.top() + 318, f"{'box' if boxes == 1 else 'boxes'} of", 22, MUTED, "l", bold=False)
+        text(p, x, r.top() + 348, f"{rig.box} SCU", 26, TEXT, "l")
+        took = f"{secs:.0f} s" if secs < 100 else f"{secs / 60:.0f} min"
+        text(p, x, r.top() + 396, f"{took} to fill" if boxes else "less than a box", 22, MUTED, "l", bold=False)
+        if rest >= 0.05:
+            text(p, xr, r.top() + 396, f"{rest:.1f} SCU over", 20, DIM, "r", bold=False)
+    else:
+        text(p, xr, r.top() + 330, "—", 56, DIM, "r")
+        if rig:
+            text(p, x, r.top() + 330, f"{rig.box} SCU boxes", 22, DIM, "l", bold=False)
+    p.setPen(QPen(EDGE, 2))
+    p.drawLine(QPointF(x, r.top() + 436), QPointF(xr, r.top() + 436))
+    led_text(p, x, r.top() + 470, "WORTH", 24, ACCENT)
+    got = worth(depot.scu, prices, depot.structural) if read else []
+    for i, (v, code) in enumerate(got):
+        y = r.top() + 520 + i * 48
+        text(p, x, y, f"as {code}" if len(got) > 1 else code, 22, MUTED, "l", bold=False)
+        led_text(p, xr, y, v, 32, ON, "r")
+    if not got:
+        text(p, xr, r.top() + 520, "—", 40, DIM, "r")
+
+
+def draw_wreck(p, r, s, sc, rig, prices):
+    """The ship you're taking apart: from your contract, its facts from the
+    wiki, and what the HUD says it yields."""
+    p.setPen(QPen(EDGE, 2))
+    p.setBrush(QColor("#06090d"))
+    p.drawRoundedRect(r, 18, 18)
+    ex = getattr(s, "_extras", None)
+    w, reward = ex.wreck() if ex is not None and hasattr(ex, "wreck") else (None, None)
+    x, xr = r.left() + 28, r.right() - 28
+    state = sc.get("salvage_state")
+    cw = 0
+    if state:
+        cw = chip_width(p, state, 22)
+        chip(p, xr - cw, r.top() + 16, state, ON if salvage.GOOD[state] else ALERT, filled=True, h=46, px=22)
+    head = f"WRECK · {w.ship.upper()}" if w else "WRECK"
+    led_text(p, x, r.top() + 38, led_elide(head, 32, r.width() - 80 - cw), 32, ACCENT)
+    f = None
+    if w:
+        salvage.facts.enabled = ex.info.enabled
+        f = salvage.facts.get(w.ship)
+    bits = [b for b in ((f"Claim #{w.claim}" if w.claim else None, w.place and short_place(w.place)) if w else ()) if b]
+    if reward:
+        bits.append(f"pays {reward:,.0f} aUEC")
+    if f:
+        bits += [b for b in (f.get("size"), f.get("role")) if b]
+    line = " · ".join(bits) if bits else "no salvage contract: the readings below are of what you aim at"
+    scroll_text(p, x, r.top() + 84, line, 24, r.width() - 56, TEXT if bits else DIM)
+    if f:
+        dims = f"{' × '.join(f'{v:.0f}' for v in f['lwh'])} m" if f.get("lwh") else None
+        mass = f"hull {f['mass'] / 1000:,.0f} t" if f.get("mass") else None
+        own = " · ".join(b for b in (dims, mass) if b)
+        parts = ", ".join(f.get("parts") or ())
+        scroll_text(p, x, r.top() + 118, own + (f" · as built: {parts}" if parts else ""), 21,
+                    r.width() - 56, MUTED)
+    # what the HUD says of the piece in your sights
+    vol, y_ = sc.get("salvage_volume"), sc.get("salvage_yield")
+    est = None
+    if y_ is None and vol and rig and rig.per_m3:
+        est = vol * rig.per_m3
+    amount = y_ if y_ is not None else est
+    val = worth(amount, prices, True) if amount is not None else []
+    cells = (("VOLUME", None if vol is None else f"{vol:,.0f}", "m³"),
+             ("TARGET YIELD" if est is None else "YIELD, ABOUT", None if amount is None else f"{amount:,.1f}", "SCU"),
+             ("WORTH AS CMAT", val[0][0] if val else None, "aUEC"))
+    cwid = (r.width() - 56) / 3
+    for i, (lab, v, unit) in enumerate(cells):
+        cx = x + i * cwid
+        text(p, cx, r.top() + 166, lab, 20, MUTED, "l")
+        if v is None:
+            text(p, cx, r.top() + 208, "—", 40, DIM, "l")
+        else:
+            nw = led_text(p, cx, r.top() + 208, v, 38, ON if i == 2 else TEXT)
+            text(p, cx + nw + 12, r.top() + 212, unit, 22, MUTED, "l", bold=False)
+
+
+def draw_salvage_dials(p, r, s, sc):
+    """Round cockpit instruments: your speed (telemetry), and what the salvage
+    HUD shows."""
     panel(p, r)
-    if uex is None:
-        nothing(p, r, "Prices come from UEX", "switch the cargo market on in StarEdge's options")
+    left, dist = sc.get("salvage_left"), sc.get("salvage_distance")
+    rate, eff = sc.get("salvage_rate"), sc.get("salvage_efficiency")
+    heads = sc.get("salvage_heads")
+    pct = ((0, "0"), (0.25, "25"), (0.5, "50"), (0.75, "75"), (1, "100"))
+    far = sc.get("salvage_state") == "OUT OF RANGE"
+    dn, du = metres_text(dist) if dist is not None else (None, "m")
+    ex, spd = getattr(s, "_extras", None), s.speed
+    salvage.facts.enabled = bool(getattr(getattr(ex, "info", None), "enabled", False))
+    scm, top = salvage.speeds(getattr(s, "ship_class", None))
+    of_max = f"m/s · {abs(spd) / top * 100:.0f}% of max" if top and spd is not None else None
+    known = bool(top)
+    if not known:
+        scm, top = SPEEDS
+    # the speedometer, big: slow flight spread out, green up to the ship's SCM
+    # speed and blue on to its top (NAV) speed, the colours of the mode chips
+    rad = min((r.height() - 24) / 2.3, r.width() * 0.36 / 2.3)
+    split = _root(scm, top)
+    bands = ((0, split, ON), (split, 1, INFO)) if known else ()
+    cx = r.left() + 12 + rad * 1.15
+    draw_instrument(p, cx, r.center().y(), rad, 0.0 if spd is None else _root(abs(spd), top),
+                    tuple((_root(v, top), f"{v:.0f}") for v in (0, 25, scm, round(top / 2, -1), top)), "SPEED",
+                    None if spd is None else f"{spd:.1f}" if spd < 9.95 else f"{spd:,.0f}", "m/s",
+                    zones=bands, backs=bands, minor=2, note=(of_max, MUTED) if of_max else None)
+    # the wreck's readings, two by two: a small dial, the number beside it
+    dials = (
+        ("DISTANCE", None if dist is None else _root(dist, REACH_M), dn, du,
+         tuple((_root(v, REACH_M), f"{v}") for v in (0, 20, 100, 250, 500)),
+         (f"{du} · out of range", ALERT) if far and dist is not None else None),
+        ("WRECK LEFT", left, None if left is None else f"{left * 100:.0f}", "%", pct, None),
+        ("EXTRACTION", None if rate is None else _root(rate, RATE_MAX), None if rate is None else f"{rate * 100:.1f}",
+         "cSCU/s", tuple((_root(v, RATE_MAX), lab) for v, lab in
+                        ((0, "0"), (0.05, "5"), (0.25, "25"), (0.5, "50"), (1, "100"))), None),
+        ("EFFICIENCY", eff, None if eff is None else f"{eff * 100:.0f}", "%", pct,
+         ("L {:.0f} · R {:.0f}".format(*(v * 100 for v in heads)), MUTED) if heads else None))
+    quad = QRectF(cx + rad * 1.15 + 24, r.top() + 40, 0, 0)
+    quad.setBottomRight(QPointF(r.right() - 12, r.bottom() - 10))
+    cw, ch = quad.width() / 2, quad.height() / 2
+    small = min((ch - 10) / 2.3, cw * 0.46 / 2.3)
+    for i, (name, frac, val, unit, labels, note) in enumerate(dials):
+        x, cy = quad.left() + cw * (i % 2), quad.top() + ch * (i // 2 + 0.5)
+        # nothing read: the needle rests at 0 (the reading stays a dash)
+        draw_instrument(p, x + small * 1.15, cy, small, frac or 0.0, labels, "", "", "", minor=1)
+        x += small * 2.3 + 16
+        text(p, x, cy - 52, name, 22, MUTED, "l")
+        if val is None:
+            text(p, x, cy, "—", 44, DIM, "l")
+        else:
+            led_text(p, x, cy, val, 46, TEXT)
+        text(p, x, cy + 48, note[0] if note else unit, 20, note[1] if note else MUTED, "l", bold=False)
+    msg = None
+    if s.operator_mode != "SALVAGE":
+        msg = "salvage mode off: the wreck's readings show while it's on"
+    elif not any(k in sc for k in salvage.KEYS):
+        msg = "nothing read off the HUD (OCR): aim at a wreck"
+    if msg:
+        text(p, quad.center().x(), r.top() + 24, msg, 20, DIM, bold=False)
+
+
+def draw_salvage_ship(p, r, s):
+    """Salvage mode on or off, the printer, warning lights, and the ship's
+    dials (at 0 with nothing read)."""
+    panel(p, r)
+    x0 = r.left() + 28
+    name = (s.ship_name or "SHIP").upper()
+    led_text(p, x0, r.top() + 38, led_elide(name, 30, r.width() - 56), 30, TEXT)
+    on = s.operator_mode == "SALVAGE"
+    x = x0 + chip(p, x0, r.top() + 66, "SALVAGE ON" if on else "SALVAGE OFF", ON if on else MUTED,
+                  filled=on, h=48, px=22) + 12
+    busy = (getattr(s, "screen", None) or {}).get("salvage_printer")
+    if busy:
+        x += chip(p, x, r.top() + 66, busy, ALERT if busy in ("BLOCKED", "FULL") else ON if busy == "READY" else ACCENT, h=48, px=22) + 12
+    for key, lab in (("pwr", "PWR"), ("cool", "COOL"), ("shld", "SHLD"), ("thr", "THR"),
+                     ("hit", "HIT"), ("prox", "PROX"), ("qdrv", "QDRV")):
+        a = s.annunciator(key) or ""
+        if a.startswith(("MINOR", "MAJOR")) and x < r.right() - 110:
+            x += chip(p, x, r.top() + 66, lab, ALERT if a.startswith("MAJOR") else WARN, h=48, px=20) + 10
+    ship_dials(p, r, s, r.bottom() - 96)
+
+
+def draw_buyers(p, r, uex, system, sales, at):
+    """Who buys salvage here, as the market's boards show things: code and
+    name, the best place and the next one, the prices."""
+    board_frame(p, r, f"SELL IN {(system or '?').upper()}", None, sales_note(at) if uex is not None else None)
+    if uex is None or not sales:
+        text(p, r.center().x(), r.center().y() + 20, "prices are off: switch on the cargo market" if uex is None else
+             "asking UEX for prices…" if system else "location unknown", 22, DIM, bold=False)
         return
-    system, sales, at = uex.sales("salvage")
-    title(p, r, f"WHO BUYS SALVAGE IN {(system or '?').upper()} · PRICE / SCU",
-          sales_note(at))
-    if not sales:
-        nothing(p, r, "Asking UEX for prices…" if system else "Location unknown")
-        return
-    order = {"RMC": 0, "CMAT": 1, "SCRA": 2}
-    sales = sorted(sales, key=lambda x: order.get(x.code, 9))
-    cw = (r.width() - 48 - 2 * GAP) / 3
-    for i, sale in enumerate(sales[:3]):
-        x = r.left() + 24 + i * (cw + GAP)
-        col = QRectF(x, r.top() + 80, cw, r.height() - 96)
-        p.setPen(QPen(EDGE, 2))
-        p.setBrush(QColor("#0d1319"))
-        p.drawRoundedRect(col, 14, 14)
-        text(p, x + 20, col.top() + 34, sale.code, 30, ACCENT, "l", mono=True)
-        text(p, x + cw - 20, col.top() + 34, elide(p, sale.name, 22, cw - 150), 22, MUTED,
-             "r", bold=False)
-        text(p, x + 20, col.top() + 100, price(sale.price), 64, ON, "l", mono=True)
-        scroll_text(p, x + 20, col.top() + 152, short_place(sale.where), 26, cw - 40, TEXT,
-                    bold=True)
-        y = col.top() + 206
-        for place, pr in sale.ranked[1:7]:
-            scroll_text(p, x + 20, y, short_place(place), 22, cw - 200, MUTED)
-            text(p, x + cw - 20, y, price(pr), 24, TEXT, "r", mono=True)
-            y += 40
+    x0, xr = r.left() + 28, r.right() - 28
+    for i, sale in enumerate(sorted(sales, key=lambda x: SALVAGE_CODE.get(x.code, 9))[:3]):
+        y = r.top() + 78 + i * 82
+        if i % 2:
+            p.fillRect(QRectF(r.left() + 12, y - 4, r.width() - 24, 82), QColor(255, 255, 255, 8))
+        led_text(p, x0, y + 20, sale.code, 32, ACCENT)
+        text(p, x0, y + 52, elide(p, sale.name, 16, 128), 16, MUTED, "l", bold=False)
+        x = x0 + 142
+        old = sale.age_s > OLD_PRICE_S
+        pw = led_text(p, xr, y + 20, price(sale.price), 32, DIM if old else ON, "r")
+        scroll_text(p, x, y + 20, short_place(sale.where) + (f" · {sale.age_s / 86400:.0f} d old" if old else ""),
+                    22, xr - pw - x - 14, TEXT)
+        if sale.next_price:
+            nw = text(p, xr, y + 54, price(sale.next_price), 20, MUTED, "r", mono=True)
+            scroll_text(p, x, y + 54, short_place(sale.next_where), 18, xr - nw - x - 14, MUTED)
 
 
 # ---- on foot: loadout ---------------------------------------------------------

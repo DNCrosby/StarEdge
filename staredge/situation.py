@@ -21,7 +21,7 @@ INFO = "#2f81f7"
 # --------------------------------------------------------------------------
 SHIP_ROLES = [
     (r"^(MISC_Prospector|ARGO_MOLE|DRAK_Golem|RSI_Orion|GRIN_ROC|ARGO_ATLS_GEO)", "mining"),
-    (r"^(DRAK_Vulture|AEGS_Reclaimer|MISC_Fortune)", "salvage"),
+    (r"^(DRAK_Vulture|AEGS_Reclaimer|MISC_Fortune|ARGO_MOTH|RSI_Salvation)", "salvage"),
 ]
 
 
