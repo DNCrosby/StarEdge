@@ -1,5 +1,16 @@
 Star Citizen telemetry on the Corsair Xeneon Edge or any monitor, with an overlay over the game, run from hotkeys.
 
+**New in 0.4.0**
+- **Stream Decks:** StarEdge now runs a Stream Deck XL and a Stream Deck +, with keys that follow your ship and what you're doing. Switch them on in the new Stream Decks tab. Only one program can use a deck, so close Elgato's or any other deck software first. **Linux only for now:** on Windows this is untested and the keys can't press anything in the game.
+- **Themes:** a new tab with three looks for the Edge's instruments. Default is as before. Tapes rolls the altimeters on to a red and white OUT OF RANGE. Gauges is an aircraft's panel of round instruments, with three-handed altimeters, odometers under them and a ground warning bar.
+- **Salvage page:** your speed against the ship's own limits, how much of the hull is left, extraction, efficiency, time left and how each wreck ended, read off the salvage HUD (needs OCR).
+- **Next stop:** the route panel has a box with the next station, how long the flight is and what to load or drop there.
+- **Hull C, D and E:** taking a contract the ship you're using can't do now warns you in red, and names the stops without a loading dock.
+- **Units of measure**, under Options: metric, or imperial for altitude, vertical speed and mph.
+- **Contracts read off the screen:** pickups show sooner, a stray character no longer ends up in a station's name, and a payout of "1M" is no longer taken for a one-minute time limit.
+- OCR is on by default when it's in your download. If you switched it off, or saved your options with it off, it stays off.
+- A hit on your shields flashes blue while they hold, and red once they're down.
+
 **New in 0.3.8**
 - **Fixed on Windows: tapping the Edge threw the game's view down and to the right.** Windows also turned each touch into mouse input, which the game read as one huge mouse movement. StarEdge now takes the touches on its pages itself, so the mouse stays where it is.
 - When touches still land on another monitor after setting that up, StarEdge now says to unplug the Edge's USB cable and plug it in again.
