@@ -765,6 +765,8 @@ class ScreenReader(threading.Thread):
             got = salvage.read(found, ((ax - bx0) / (bx1 - bx0), (ay - by0) / (by1 - by0)))
             keep_picture(img, texts, got)
             return len(got) or None, texts, got
+        if cfg.get("extract") == "salvage_left":
+            return salvage.left(found), texts, {}
         if cfg.get("extract") == "fields":
             got = fields(found, cfg.get("fields", {}), cfg.get("none", ()))
             # 'NO DATA' counts as a read (0 values): it clears the last rock

@@ -77,6 +77,9 @@ on `windows11`.
   volume and yield, the distance, the extraction rate and what's left of the
   wreck are read off the HUD in salvage mode. The wreck is the one of your
   contract, its facts the wiki's; box sizes and times come from the game's data.
+  How long you've been scraping, when the contract is done and when the hull is
+  broken up come from Game.log; the time left is worked out from that and the
+  percentage read. A finished wreck stays on the page for up to half an hour.
   This is new and not yet fitted to every cockpit: `salvage_shots` in the state
   folder keeps the last 24 pictures of what was read, on your PC only.
 - **Player counts** are read when you ask: **Ctrl+-**, REFRESH on the Edge's HUD
