@@ -149,7 +149,7 @@ toast = None            # (title, detail, level, monotonic time shown, seconds) 
 
 def flash(title, detail="", level="info", seconds=TOAST_S):
     """Show what a hotkey did across the bottom of the Edge for a moment.
-    level: info (blue), on (green), off (grey), warn (amber)."""
+    level: info (blue), on (green), off (grey), warn (amber), alert (red)."""
     global toast
     toast = (title, detail, level, time.monotonic(), seconds)
     if not active:

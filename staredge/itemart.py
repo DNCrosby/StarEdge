@@ -7,8 +7,6 @@ blues, so they belong together.
 A drawing shows the kind of item, read from its class name, not the model: a
 sniper rifle, a heavy core. Energy weapons have a lit cell. Armour is one
 figure, light, medium or heavy, seen closer; the piece worn is lit.
-
-The same file is in StarEdge and SC_StreamDeckTelemetry: change both.
 """
 import re
 

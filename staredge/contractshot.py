@@ -65,8 +65,11 @@ _VERB_START = re.compile(r"^\W*(?:pick ?up|collect|retrieve|load|deliver|drop|go
 _HEADING = re.compile(r"\blocations?\b.*(?:order|:)|\bany order\b", re.I)
 _ELEVATOR = re.compile(r"elevator at (.+?)(?=\s+-\s+\w|\s*[.…]*$)", re.I)
 
-# the diamond before an objective, read as a letter ("D", "I", "O")
-_BULLET = re.compile(r"^\W*[A-Za-z]?\W*$")
+_CARD_MILLIONS = re.compile(r"^\d{1,2}M$")      # "1M" on the card is its payout, not a minute
+
+# the diamond before an objective, read as a letter or a zero ("D", "I", "O", "0")
+_BULLET = re.compile(r"^\W*[A-Za-z0]?\W*$")
+_STRAY = re.compile(r"\s*\.[\s.]*[A-Za-z0]$|[\s.]+[A-Z]$")     # ...stuck to the end of the line before it
 
 _lock = threading.Lock()
 
@@ -194,7 +197,8 @@ def card_minutes(title, boxes):
     """The time left on the contract's card in the list at the left ("2h 0m",
     "31m 32s"), beside or just under its title: the page itself says only
     "Contract Deadline N/A" for these."""
-    return _beside_card(title, boxes, lambda t: _minutes(t) if _CARD_TIME.match(t) else None)
+    return _beside_card(title, boxes, lambda t: _minutes(t) if _CARD_TIME.match(t)
+                        and not _CARD_MILLIONS.match(t) else None)
 
 
 def objectives(boxes):
@@ -259,7 +263,7 @@ def _wrapped(text, b, boxes, stop=None):
     in the same column, twice at most. `stop`: a pattern that's the end."""
     line, last = text, b
     for _ in range(2):
-        if stop is not None and stop.match(line):
+        if stop is not None and stop.match(line) or stop is None and line.rstrip().endswith("."):
             break
         h = last[3] - last[1]
         under = [(bb[1], tt, bb) for tt, bb in boxes
@@ -352,10 +356,12 @@ def load(path=FILE):
     for d in data.values():                  # 0.3.0's first readings kept a bullet: "... Point. D"
         lines = []
         for t in d.get("pickups") or ():
-            _add(lines, re.sub(r"[\s.]+[A-Z]$", "", t))
+            _add(lines, _STRAY.sub("", t))
         d["pickups"] = whole(lines)          # and 0.3.0 stopped while the page was still typing
         if d.get("reward") and d["reward"] < MIN_REWARD:
             d["reward"] = None
+        if d.get("minutes") and d["minutes"] == (d.get("reward") or 0) // 1_000_000:
+            d["minutes"], d["no_limit"] = None, True     # the card's "1M", read as a minute until 0.3.8
     return data
 
 
@@ -439,9 +445,23 @@ class ContractShot:
                 known.extend(p for p in places(texts) if p not in known)
                 return pk, dr, typed_out(boxes)
 
+            def save():
+                got = dict(best, pickups=whole(best["pickups"], known), title=title, at=time.time(),
+                           no_limit=best.get("no_limit", False) and best["minutes"] is None)
+                if got["reward"] is None and got["minutes"] is None and not (got["pickups"] or got["drops"]):
+                    return
+                with _lock:
+                    data = load()
+                    data[mid] = got
+                    files.write(FILE, json.dumps(data))
+
             was = now = None
+            early = False
             for img in shots:
                 was, now = now, read(img)
+                if now is not None and now[2] and not early:      # whole already: on the route now,
+                    early = True                                  # the rest only makes sure
+                    save()
             # still typing its objectives out: look again until it stands still
             while now is not None and not (now[2] and now == was) and time.monotonic() - t0 < TYPING_S:
                 time.sleep(AGAIN_S)
@@ -458,12 +478,7 @@ class ContractShot:
             log.info("contract %s (%s): screen says reward %s, time %s min, pickups %s, drops %s",
                      mid, title, best["reward"], best["minutes"], best["pickups"] or "none",
                      best["drops"] or "none")
-            if best["reward"] is None and best["minutes"] is None and not (best["pickups"] or best["drops"]):
-                return
-            with _lock:
-                data = load()
-                data[mid] = dict(best, title=title, at=time.time())
-                files.write(FILE, json.dumps(data))
+            save()
         except Exception:
             log.exception("contract %s: reading the screen failed", mid)
 

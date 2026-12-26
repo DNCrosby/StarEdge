@@ -3,8 +3,8 @@
     staredge                                   # uses the Edge when it's connected
     staredge --edge-screen DP-5                # pick the screen by connector name
     staredge --edge-window                     # no Edge: show it in a window
-    .venv/bin/python -m scdeck.edge --demo     # just the Edge, synthetic telemetry
-    .venv/bin/python -m scdeck.edge --preview out.png --at 30   # draw once to a file
+    .venv/bin/python -m staredge.edge --demo     # just the Edge, synthetic telemetry
+    .venv/bin/python -m staredge.edge --preview out.png --at 30   # draw once to a file
 
 On Linux the Edge is an ordinary monitor (iCUE widgets don't run), so this is
 a frameless full-screen Qt window on that screen, fed by the same GameState
@@ -45,7 +45,7 @@ import time
 from dataclasses import dataclass
 
 from .starmap import gm_text
-from . import bigship, edgectl, monitors, night, sound, winplace
+from . import bigship, edgectl, monitors, night, sound, theme, units, winplace
 from .ledfont import led_elide, led_text, led_width
 from . import fleet as fleetmod
 from . import platform as plat
@@ -185,7 +185,7 @@ class Smooth:
 
 class WheelRoll(Smooth):
     """Where an altimeter wheel sits: eased to the reading, and with none (the
-    flag drops) run up to its top, all the way there in PEG_S."""
+    flag drops) run up to its top (wheel_end), all the way there in PEG_S."""
 
     PEG_S = 1.5
 
@@ -382,10 +382,18 @@ class View:
         self.fpa.step(s.flight_path_angle if veh else None, dt)
         ralt = s.radar_altitude if veh else None
         self.ralt.step(ralt if ralt is None or ralt <= ALT_LIMITS[1] else None, dt)
-        self.alt_wheel.step(self.alt.v, dt, veh)
-        self.ralt_wheel.step(self.ralt.v, dt, veh)
-        self.alt_flag.step(self.alt.v is None, "ALT", dt)
-        self.ralt_flag.step(self.ralt.v is None, "RA", dt)
+        look = theme.current()
+        striped, dials = look == theme.TAPES, look == theme.GAUGES   # no flags: the wheels' own striped end
+        self.alt_wheel.top = wheel_end(BARO_LIMITS, BARO_SPAN, striped)
+        self.ralt_wheel.top = wheel_end(ALT_LIMITS, RADAR_SPAN, striped)
+        over = striped and self.alt.v is not None and self.alt.v > BARO_LIMITS[1]
+        # (gauges: with no reading the hands stay where they were)
+        if not dials or gauges_mod().measurable(self.alt.v):
+            self.alt_wheel.step(None if over else self.alt.v, dt, veh)
+        if not dials or self.ralt.v is not None:
+            self.ralt_wheel.step(self.ralt.v, dt, veh)
+        self.alt_flag.step(self.alt.v is None and not striped, "ALT", dt)
+        self.ralt_flag.step(self.ralt.v is None and not striped, "RA", dt)
         self.ground.step(None if ralt is None
                          else 1.0 if s.landed else max(0.0, 1 - ralt / GROUND_M), dt)
         ex = getattr(s, "_extras", None)
@@ -638,6 +646,9 @@ def draw_flag(p, cx, cy, w, h, label="OFF", angle=0.0):
         px = max(14.0, h * 0.5)
         p.setFont(font(px))
         lw = p.fontMetrics().horizontalAdvance(label) + px * 0.9
+        if lw > w * 0.9:                             # a long one: smaller
+            px *= w * 0.9 / lw
+            lw = w * 0.9
         win = QRectF(-lw / 2, -h * 0.34, lw, h * 0.68)
         p.setBrush(QColor("#111418"))
         p.setPen(QPen(QColor(0, 0, 0, 200), 1.5))
@@ -1202,8 +1213,85 @@ def draw_band(p, r, value, half, radius, lo, hi, color):
     p.fillRect(QRectF(r.left() + 2, y0, r.width() - 4, y1 - y0), tint)
 
 
+STRIPE_END = 0.64          # with no reading a striped wheel stops this much of its span past its last number
+STRIPE_GAP = 0.04          # ...and is striped from this much past it, clear of the number
+_ends = {}                 # (size, night) -> striped_end's surface; (size, night, where) -> it on the wheel
+
+
+def wheel_end(limits, span, striped):
+    """Where an altimeter wheel stops with no reading: its last number, or in
+    the Tapes theme past it, with only the stripes in view."""
+    return limits[1] + (span * STRIPE_END if striped else 0)
+
+
+def end_surface(w, radius, dark):
+    """What's painted on a wheel past its last number, unrolled, its start at
+    the bottom: red and white diagonal stripes, and a plate that reads OUT OF
+    RANGE, in mid-window where the wheel stops (wheel_end)."""
+    plate = radius * 2 * (STRIPE_END - STRIPE_GAP) * WHEEL_ARC      # up the surface to there
+    h = int(plate + radius * math.pi / 2) + 2
+    red, white, ink = FLAG_RED, FLAG_WHITE, QColor("#15181c")
+    if dark:
+        red, white = red.darker(GYRO_NIGHT_DARK), white.darker(GYRO_NIGHT_DARK)
+    img = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
+    img.fill(white)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(Qt.NoPen)
+    p.setBrush(red)
+    band = w * 0.2
+    y = -w
+    while y < h + w:
+        p.drawPolygon(QPolygonF([QPointF(0, y + w), QPointF(0, y + w + band * 1.41),
+                                 QPointF(w, y + band * 1.41), QPointF(w, y)]))
+        y += band * 2.82
+    p.fillRect(QRectF(0, h - 4, w, 4), ink)               # where the numbers end
+    px = w * 0.195
+    box = QRectF(w * 0.08, h - plate - px * 1.95, w * 0.84, px * 3.9)
+    p.setPen(QPen(ink, 3))
+    p.setBrush(white)
+    p.drawRoundedRect(box, 8, 8)
+    for i, word in enumerate(("OUT", "OF", "RANGE")):
+        text(p, w / 2, h - plate + (i - 1) * px * 1.17, word, px, ink)
+    p.end()
+    return img
+
+
+def striped_end(p, r, value, start, half, radius):
+    """The striped end of a wheel (end_surface) as far as it has turned into
+    the window, bent round the drum like the numbers."""
+    w, h = int(r.width()), int(r.height())
+    lit = bool(NIGHT["lit"])
+    size = (w, h, lit)
+    where = (size, round((value - start) / half * 2000))     # finer than a pixel
+    img = _ends.get(where)
+    if img is None:
+        flat = _ends.get(size)
+        if flat is None:
+            if len(_ends) > 12:
+                _ends.clear()
+            flat = _ends[size] = end_surface(w, radius, lit)
+        img = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
+        img.fill(Qt.transparent)
+        q = QPainter(img)
+        q.setRenderHint(QPainter.SmoothPixmapTransform)
+
+        def up(y):                       # px up the surface at the window's row y
+            a = math.asin(max(-1.0, min(1.0, (h / 2 - y) / radius)))
+            return radius * (a + (value - start) / half * WHEEL_ARC)
+        for y in range(h):
+            a, b = up(y), up(y + 1)
+            if a <= 0:
+                break
+            q.drawImage(QRectF(0, y, w, 1), flat, QRectF(0, flat.height() - a, w, max(0.5, a - b)))
+        q.end()
+        if abs(value - start - 2 * half * (STRIPE_END - STRIPE_GAP)) < half * 1e-3:
+            _ends[where] = img           # at rest: kept
+    p.drawImage(r.topLeft(), img)
+
+
 def draw_vtape(p, r, value, span, side, fmt=tape_label, limits=None, negative=False,
-               red=None, label_px=34, band=None, flag="OFF", gyro=False, swing=None):
+               red=None, label_px=34, band=None, flag="OFF", gyro=False, swing=None, striped=False):
     """A wheel turning under a fixed pointer at mid-height. span: units in
     view (eased, for a smooth zoom); labels are always whole multiples of a
     1-2-5 step. side: where the ticks are ('l' or 'r'); labels sit on the
@@ -1213,11 +1301,12 @@ def draw_vtape(p, r, value, span, side, fmt=tape_label, limits=None, negative=Fa
     band, marks and numbers staying white (the G wheel, red under 0 G).
     band=(lo, hi, colour): a tinted band (the G wheel's nominal range).
     gyro: the flag is a gyro flag (draw_gyro_flag), swing (0..1) how far
-    it's swung in, eased (None: in exactly while there's no value)."""
+    it's swung in, eased (None: in exactly while there's no value).
+    striped: past its last number the wheel is striped (striped_end)."""
     if gyro and swing is None:
         swing = 1.0 if value is None else 0.0
     if gyro and value is None and limits:
-        value = limits[1]               # no reading: the wheel stops pegged at its top
+        value = wheel_end(limits, span, striped)     # no reading: the wheel stops at its end
     drum_housing(p, r, 12)
     wheel_body(p, r, True)
     cy = r.center().y()
@@ -1230,7 +1319,7 @@ def draw_vtape(p, r, value, span, side, fmt=tape_label, limits=None, negative=Fa
             draw_flag(p, r.center().x(), cy, r.width() - 24, 48, flag)
         return
     if limits:
-        value = min(limits[1], max(limits[0], value))
+        value = min(wheel_end(limits, span, striped), max(limits[0], value))
     step = nice_step(span / TAPE_STEPS)
     minor = step / 5
     half = span / 2
@@ -1268,6 +1357,8 @@ def draw_vtape(p, r, value, span, side, fmt=tape_label, limits=None, negative=Fa
             squashed_text(p, lx, y, fmt(i // 5 * step), label_px,
                           faded(TEXT, k),
                           "r" if side == "r" else "l", sy=k, bold=False)
+    if striped and limits and value + half * 1.25 > limits[1]:
+        striped_end(p, r, value, limits[1] + span * STRIPE_GAP, half, radius)
     p.restore()
     wheel_shade(p, r, True)
     drum_glass(p, r)
@@ -1417,7 +1508,8 @@ def draw_speed_reading(p, r, s, x, spd):
     text(p, x, r.top() + 180, num, fit(p, num, SPEED_PX, SPEED_NUM_W, 60), TEXT, "l")
     w = text(p, x, r.top() + 280, unit, 38, MUTED, "l")
     if unit == "m/s":
-        text(p, x + w + 18, r.top() + 280, f"·  {abs(spd) * 3.6:,.0f} km/h", 32, MUTED, "l",
+        road, road_unit = units.road_speed(abs(spd))
+        text(p, x + w + 18, r.top() + 280, f"·  {road:,.0f} {road_unit}", 32, MUTED, "l",
              bold=False)
     reserves = s.instrument("boost.reserves") if s.v("flight.instruments.boost") else None
     if reserves is not None:
@@ -1559,25 +1651,26 @@ def draw_roller(p, right, cy, value, px, color, digits=5, signed=False, dim_lead
 ALT_PX = 46                # altitude and vertical speed counters
 VSI_MAX = 200              # m/s at the dial's end (both ways); the scale is square-root
 VSI_MARKS = (0, 10, 50, 100, 200)
+VSI_MARKS_FT = (0, 50, 200, 600)      # ft/s
 VSI_MINOR = 2              # unlabelled ticks between two marks
 VSI_SWEEP = 150            # degrees from 0 (nine o'clock) to VSI_MAX, either way
 
 
 def counter(p, right, cy, label, value, color=TEXT, unit="m", note=None,
-            label_color=MUTED, digits=5, signed=False, label_x=None, flag="OFF"):
+            label_color=MUTED, digits=5, signed=False, label_x=None, flag="OFF", px=ALT_PX):
     """A label over a rolling counter and its unit, right edge at `right`.
     The label is centred over the drums (label_x: centred there instead)."""
-    uw = text(p, right, cy + ALT_PX * 0.3, unit, 32, MUTED, "r")
+    uw = text(p, right, cy + px * 0.3, unit, 32, MUTED, "r")
     if label_x is None:
         drums = right - uw - 18
-        label_x = drums - roller_width(p, ALT_PX, digits, signed) / 2
+        label_x = drums - roller_width(p, px, digits, signed) / 2
     text(p, label_x, cy - ALT_PX * 1.3, label, 26, label_color)
     if value is None:                 # the drums blank (the wheel below has the flag)
-        draw_roller(p, right - uw - 18, cy, 0, ALT_PX, color, digits, signed, blank=True)
+        draw_roller(p, right - uw - 18, cy, 0, px, color, digits, signed, blank=True)
         if note:
-            text(p, right, cy + ALT_PX * 1.15, note, 22, MUTED, "r", bold=False)
+            text(p, right, cy + px * 1.15, note, 22, MUTED, "r", bold=False)
         return
-    draw_roller(p, right - uw - 18, cy, value, ALT_PX, color, digits, signed)
+    draw_roller(p, right - uw - 18, cy, value, px, color, digits, signed)
 
 
 def vsi_frac(v):
@@ -1588,7 +1681,45 @@ HOOD_OUT, BEZEL_OUT, BEZEL_IN = 1.11, 1.0, 0.955      # x the dial radius: the f
                                                      # ends at BEZEL_IN, past the marks
 
 
+_stamps = {}               # what of an instrument never changes, painted once: key -> image
+STAMPS_MAX = 80
+
+
+def stamp(p, key, cx, cy, reach, paint):
+    """paint(q), which draws only within `reach` of (cx, cy), from an image
+    kept from the last time: the same key, size and place on the screen."""
+    m = p.combinedTransform()
+    dpr = p.device().devicePixelRatio()
+    c = m.map(QPointF(cx, cy))
+    n = math.ceil(reach * math.hypot(m.m11(), m.m12())) + 2
+    x0, y0 = math.floor(c.x()) - n, math.floor(c.y()) - n
+    key = (key, NIGHT["lit"], n, dpr, *(round(v, 3) for v in (m.m11(), m.m12(), m.m21(), m.m22(),
+                                                             c.x() - x0, c.y() - y0)))
+    img = _stamps.get(key)
+    if img is None:
+        if len(_stamps) >= STAMPS_MAX:
+            _stamps.clear()
+        img = QImage(2 * n + 1, 2 * n + 1, QImage.Format_ARGB32_Premultiplied)
+        img.fill(Qt.transparent)
+        q = QPainter(img)
+        q.setRenderHints(p.renderHints())
+        q.setTransform(m * QTransform.fromTranslate(-x0, -y0))
+        paint(q)
+        q.end()
+        img.setDevicePixelRatio(dpr)
+        _stamps[key] = img
+    p.save()
+    p.resetTransform()
+    p.drawImage(QPointF(x0 / dpr, y0 / dpr), img)
+    p.restore()
+
+
 def instrument_case(p, cx, cy, rad):
+    """A panel instrument's body (paint_case), from its stamp."""
+    stamp(p, ("case", rad), cx, cy, rad * 1.7 + 24, lambda q: paint_case(q, cx, cy, rad))
+
+
+def paint_case(p, cx, cy, rad):
     """A panel instrument's body, like a real cockpit gauge: a black plastic
     case with a drop shadow and black screws sunk in its corners, a raised
     black bezel ring (the sun shade) and the face inside it (a little
@@ -1714,6 +1845,11 @@ def instrument_shade(p, cx, cy, rad, lamps=2):
 
 
 def instrument_glass(p, cx, cy, rad, hub=True):
+    """What's over the needle (paint_glass), from its stamp."""
+    stamp(p, ("glass", rad, hub), cx, cy, rad + 4, lambda q: paint_glass(q, cx, cy, rad, hub))
+
+
+def paint_glass(p, cx, cy, rad, hub=True):
     """The hub cap over the needle, and the glass: a soft reflection across
     the top and a glint at the rim. At night, lit as lamp_crescent says."""
     instrument_shade(p, cx, cy, rad, lamps=1)
@@ -1833,8 +1969,9 @@ def draw_vsi_dial(p, cx, cy, rad, vsi, flag="OFF"):
         a = math.radians(180 - VSI_SWEEP * f if up else 180 + VSI_SWEEP * f)
         return QPointF(cx + rr * math.cos(a), cy - rr * math.sin(a))
 
+    vsi_marks = VSI_MARKS_FT if units.imperial() else VSI_MARKS
     for up in (True, False):
-        fr = [vsi_frac(m) for m in VSI_MARKS]
+        fr = [vsi_frac(m / units.factor()) for m in vsi_marks]
         for f in fr:                               # the labelled marks
             p.setPen(QPen(TEXT, 4))
             p.drawLine(at(f, up, rad * 0.74), at(f, up, rad * 0.93))
@@ -1843,14 +1980,14 @@ def draw_vsi_dial(p, cx, cy, rad, vsi, flag="OFF"):
             for j in range(1, VSI_MINOR + 1):
                 f = f0 + (f1 - f0) * j / (VSI_MINOR + 1)
                 p.drawLine(at(f, up, rad * 0.84), at(f, up, rad * 0.93))
-        for m in VSI_MARKS[1:]:
-            lp = at(vsi_frac(m), up, rad * 0.6)
+        for m in vsi_marks[1:]:
+            lp = at(vsi_frac(m / units.factor()), up, rad * 0.6)
             text(p, lp.x(), lp.y(), str(m), rad * 0.15, TEXT)
     text(p, cx - rad * 0.6, cy, "0", rad * 0.17, TEXT)
     teal = QColor("#4fc3c8")
     text(p, cx, cy - rad * 0.36, "UP", rad * 0.1, teal)
     text(p, cx, cy - rad * 0.2, "VERT SPEED", rad * 0.085, teal)
-    text(p, cx, cy + rad * 0.2, "m/s", rad * 0.085, teal)
+    text(p, cx, cy + rad * 0.2, units.climb_unit(), rad * 0.085, teal)
     text(p, cx, cy + rad * 0.36, "DOWN", rad * 0.1, teal)
     if vsi is not None:
         instrument_needle(p, cx, cy, at(vsi_frac(vsi), vsi >= 0, rad * 0.9),
@@ -1861,6 +1998,27 @@ def draw_vsi_dial(p, cx, cy, rad, vsi, flag="OFF"):
         face.addEllipse(QPointF(cx, cy), fr, fr)
         draw_gyro_flag(p, QRectF(cx - fr, cy - fr, 2 * fr, 2 * fr), flag, "round", face)
     instrument_glass(p, cx, cy, rad)
+
+
+def radar_alert(s):
+    """(the reading's colour, its label, the label's colour, sink_alert): the
+    alerts take the label's place."""
+    from . import situation as layout
+    sink = layout.sink_alert(s)
+    raw = s.radar_altitude
+    crit = layout.gear_alert(s) == "critical"
+    low = raw is not None and not s.landed and raw < RADAR_CAUTION_M
+    col = (ALERT if crit or sink == "critical"
+           else WARN if low or sink == "caution" else TEXT)
+    label, lcol = "RADAR ALTITUDE", MUTED
+    if sink == "critical":
+        flash = int(time.monotonic() * 3) % 2 == 0
+        label, lcol = "PULL UP", ALERT if flash else TEXT
+    elif crit:
+        label, lcol = "GEAR UP", ALERT
+    elif sink == "caution":
+        label, lcol = "SINK RATE", WARN
+    return col, label, lcol, sink
 
 
 def draw_altitude(p, r, view):
@@ -1886,43 +2044,39 @@ def draw_altitude(p, r, view):
     af, rf = getattr(view, "alt_flag", None), getattr(view, "ralt_flag", None)
     aw, rw = getattr(view, "alt_wheel", None), getattr(view, "ralt_wheel", None)
     # one number for wheel and counter: with no reading both stop at the top
-    alt = next((v for v in (aw.v if aw else None, alt) if v is not None), BARO_LIMITS[1])
-    ralt = next((v for v in (rw.v if rw else None, ralt) if v is not None), ALT_LIMITS[1])
-    draw_vtape(p, atape, alt, BARO_SPAN, "l", limits=BARO_LIMITS, gyro=True,
-               flag=af.label if af and af.label else fa, swing=af.pos if af else None)
-    draw_vtape(p, rtape, ralt, RADAR_SPAN, "l", limits=ALT_LIMITS, gyro=True,
-               flag=rf.label if rf and rf.label else fr_, swing=rf.pos if rf else None)
+    # (in the Tapes theme the wheel goes on, on to its striped end)
+    striped = theme.current() == theme.TAPES
+    alt = next((v for v in (aw.v if aw else None, alt) if v is not None),
+               wheel_end(BARO_LIMITS, BARO_SPAN, striped))
+    ralt = next((v for v in (rw.v if rw else None, ralt) if v is not None),
+                wheel_end(ALT_LIMITS, RADAR_SPAN, striped))
+    k = units.factor()                        # the wheels and counters are in the units picked
+    draw_vtape(p, atape, alt * k, BARO_SPAN * k, "l", limits=(0, BARO_LIMITS[1] * k), gyro=True,
+               label_px=28 if units.imperial() else 34,
+               flag=af.label if af and af.label else fa, swing=af.pos if af else 0.0 if striped else None, striped=striped)
+    draw_vtape(p, rtape, ralt * k, RADAR_SPAN * k, "l", limits=(0, ALT_LIMITS[1] * k), gyro=True,
+               flag=rf.label if rf and rf.label else fr_, swing=rf.pos if rf else 0.0 if striped else None, striped=striped)
+    alt, ralt = min(alt, BARO_LIMITS[1]), min(ralt, ALT_LIMITS[1])
     sink = layout.sink_alert(s)
     draw_ground_bar(p, bar, view.ground.v, sink)
-    counter(p, acol, cy, "ALTITUDE  ASL", alt, flag=fa)
-    raw = s.radar_altitude
-    crit = layout.gear_alert(s) == "critical"
-    low = raw is not None and not s.landed and raw < RADAR_CAUTION_M
-    col = (ALERT if crit or sink == "critical"
-           else WARN if low or sink == "caution" else TEXT)
-    label, lcol = "RADAR ALTITUDE", MUTED       # the alerts take the label's place
-    if sink == "critical":
-        flash = int(time.monotonic() * 3) % 2 == 0
-        label, lcol = "PULL UP", ALERT if flash else TEXT
-    elif crit:
-        label, lcol = "GEAR UP", ALERT
-    elif sink == "caution":
-        label, lcol = "SINK RATE", WARN
-    counter(p, rcol, cy, label, ralt, col, label_color=lcol, flag=fr_)
+    asl_digits, px = (6, 39) if units.imperial() else (5, ALT_PX)      # feet are longer numbers
+    counter(p, acol, cy, "ALTITUDE  ASL", alt * k, unit=units.height_unit(), digits=asl_digits, flag=fa, px=px)
+    col, label, lcol, sink = radar_alert(s)
+    counter(p, rcol, cy, label, ralt * k, col, unit=units.height_unit(), label_color=lcol, flag=fr_, px=px)
     # vertical speed
     vsi = view.vsi.v
     # the digits, their label and the dial share one centre line; "m/s" hangs
     # off to the right of the digits, clear of the ASL counter
     left, vright = r.left() + 24, atape.left() - 60
     p.setFont(font(32))
-    unit_w = p.fontMetrics().horizontalAdvance("m/s")
+    unit_w = p.fontMetrics().horizontalAdvance(units.climb_unit())
     p.setFont(font(32))
-    m_w = p.fontMetrics().horizontalAdvance("m")
-    asl_left = acol - m_w - 18 - roller_width(p, ALT_PX) - 8     # its reading frame
-    half = roller_width(p, ALT_PX, 4, True) / 2
+    m_w = p.fontMetrics().horizontalAdvance(units.height_unit())
+    asl_left = acol - m_w - 18 - roller_width(p, px, asl_digits) - 8     # its reading frame
+    half = roller_width(p, px, 4, True) / 2
     mid = min((left + vright) / 2, asl_left - 24 - unit_w - 18 - half)
-    counter(p, mid + half + 18 + unit_w, cy, "VERTICAL SPEED", vsi, unit="m/s", digits=4,
-            signed=True, label_x=mid, flag=fv,
+    counter(p, mid + half + 18 + unit_w, cy, "VERTICAL SPEED", units.height(vsi), unit=units.climb_unit(), digits=4,
+            signed=True, label_x=mid, flag=fv, px=px,
             color=ALERT if sink == "critical" else WARN if sink == "caution" else TEXT)
     rad = min((mid - left) / 1.12, (r.bottom() - 30 - top) / 2.24 + 8)
     draw_vsi_dial(p, mid, (top + r.bottom() - 24) / 2 + 4, rad, vsi, fv)
@@ -1947,12 +2101,13 @@ def draw_radar(p, r, s):
     landed = s.landed
     text(p, cx, r.top() + 140, "RADAR ALTITUDE", 30, MUTED)
     if ralt is None:
-        draw_flag(p, cx, r.top() + 240, min(420, r.width() - 120), 100, "RA")
+        draw_flag(p, cx, r.top() + 240, min(420, r.width() - 120), 100,
+                  "OUT OF RANGE" if theme.current() == theme.TAPES else "RA")
     else:
         from . import situation as layout
         crit = layout.gear_alert(s) == "critical"
         low = not landed and ralt < RADAR_CAUTION_M
-        num, unit = fmt_alt(ralt)
+        num, unit = (f"{units.height(ralt):,.0f}", "ft") if units.imperial() else fmt_alt(ralt)
         px = fit(p, num, 140, r.width() - 200)
         p.setFont(font(px))
         nw = p.fontMetrics().horizontalAdvance(num)
@@ -2125,17 +2280,19 @@ def ship_outline(cx, cy, size):
     return path
 
 
-def draw_centre(p, r, view):
+def draw_centre(p, r, view, bare=False):
     """The shields seen from above: the bubble round the ship split into its
     faces (front, back, left, right; top and bottom as bars underneath), each
     coloured by its level, glowing red for a moment when it takes a hit. The
     hull below. (The old name / status chips / flight path ladder version
-    is kept as draw_centre_status.)"""
-    panel(p, r)
+    is kept as draw_centre_status.) bare: only the bubble, as big as r."""
+    if not bare:
+        panel(p, r)
     s = view.s
     cx = r.center().x()
     x0, x1 = r.left() + 24, r.right() - 24
-    text(p, x0, r.top() + 38, "SHIELDS", 26, MUTED, "l")
+    if not bare:
+        text(p, x0, r.top() + 38, "SHIELDS", 26, MUTED, "l")
     level = s.shield_level
     fracs = view.shields.fracs()
     gens = s.power("shield_generators")
@@ -2143,7 +2300,7 @@ def draw_centre(p, r, view):
     names = FACE_ORDER.get(len(fracs)) if fracs else None
     if level is not None and level > 1.0001 and fracs:
         level = sum(fracs) / len(fracs)
-    if level is not None and level <= 1.0001:
+    if level is not None and level <= 1.0001 and not bare:
         text(p, x0 + 150, r.top() + 38, "OFF" if off else f"{level * 100:.0f}%", 30,
              MUTED if off else shield_color(level), "l", mono=not off)
     # the bubble
@@ -2151,6 +2308,9 @@ def draw_centre(p, r, view):
     foot = 44 + (60 if has_tb else 0)        # top / bottom bars under the bubble
     rad0 = min((x1 - x0) / 2 - 12, (r.height() - 70 - 18 - foot) / 2)   # bezel and all
     cy = r.top() + 70 + rad0 + 18
+    if bare:
+        rad0 = min(r.width() / 2, (r.height() - (62 if has_tb else 0)) / 2) - 3
+        cy = r.top() + rad0 + 3 if has_tb else r.center().y()
     band = max(14.0, rad0 * 0.16)
     rad = rad0 - 22 - band / 2               # the ring, inside its bezel
     face_r = rad + band / 2 + 6
@@ -2212,6 +2372,8 @@ def draw_centre(p, r, view):
         f = f if f is not None and f <= 1.0001 else 0
         flash = max((view.shields.flash(i) for i in range(len(fracs))), default=0) if fracs else 0
         face(90, 178, f, flash)
+        if bare and not off:
+            text(p, cx, cy + label_r, f"{f * 100:.0f}", 24, TEXT, mono=True)
         if fracs and not names and len(fracs) > 1:
             text(p, cx, cy + rad0 + 16, f"{len(fracs)} faces", 20, DIM, bold=False)
     else:
@@ -2227,7 +2389,7 @@ def draw_centre(p, r, view):
             i = names.index(n)
             f = fracs[i]
             bx = x0 + k * (w + 16)
-            text(p, bx, y + 10, n, 18, MUTED, "l")
+            text(p, bx, y + 10, "BTM" if bare and n == "BOTTOM" else n, 18, MUTED, "l")
             text(p, bx + w, y + 10, "—" if off else f"{f * 100:.0f}", 20, TEXT, "r", mono=True)
             p.setPen(Qt.NoPen)
             p.setBrush(QColor("#1a2430"))
@@ -2240,6 +2402,8 @@ def draw_centre(p, r, view):
                 p.setBrush(QColor(255, 70, 60, int(230 * fl)))
                 p.drawRoundedRect(QRectF(bx, y + 22, w, 18), 6, 6)
         y += 52
+    if bare:
+        return
     # hull: label and percent at the top right (the ship shows it filled)
     hx = r.right() - 24
     lw = text(p, hx, r.top() + 38, "HULL", 26, MUTED, "r") + 14
@@ -2982,6 +3146,11 @@ def draw_rail(p, view):
                lambda mode=mode: edgectl.show(view.s, mode))
 
 
+def gauges_mod():
+    from . import gauges                 # it needs this module's drawing
+    return gauges
+
+
 def draw_page(p, w, h, view):
     """The page for view (True: one of edge_pages.PAGES)."""
     p.setRenderHint(QPainter.Antialiasing)
@@ -3013,6 +3182,13 @@ def draw_page(p, w, h, view):
     m, gap = 24, 20
     strip = QRectF(m, m, W - 2 * m, STRIP_H)
     s = view.s
+    if theme.current() == theme.GAUGES:                # the whole page; the jump over it in space
+        r = QRectF(m, m, W - 2 * m, H - 2 * m)
+        if (view.heading.v is None or s.qt_active) and has_quantum(s):
+            draw_quantum(p, strip, s, view)
+            r.setTop(m + STRIP_H + gap)
+        gauges_mod().draw_flight(p, r, view)
+        return False
     if (view.heading.v is None or s.qt_active) and has_quantum(s):
         draw_quantum(p, strip, s, view)       # no compass in space: the jump instead
     else:
@@ -3039,7 +3215,7 @@ def draw_hit(p, k, shielded=False):
     text(p, W / 2, H / 2, "HIT", 420, QColor(255, 255, 255, int(235 * k)))
 
 
-TOAST_COLORS = {"info": INFO, "on": ON, "off": MUTED, "warn": WARN}
+TOAST_COLORS = {"info": INFO, "on": ON, "off": MUTED, "warn": WARN, "alert": ALERT}
 
 
 def draw_toast(p, toast):

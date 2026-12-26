@@ -6,6 +6,7 @@ protobuf>=5
 pillow>=10
 fonttools>=4
 miniaudio>=1.61
+streamdeck>=0.10
 evdev>=1.6; sys_platform == "linux"
 python-xlib>=0.33; sys_platform == "linux"
 zstandard>=0.22; python_version < "3.14"

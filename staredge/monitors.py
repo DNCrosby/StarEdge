@@ -4,8 +4,6 @@ By its name first, then by its ID (Windows, where a monitor's name can be
 missing), its 2560 x 720 pixels, and last its shape: a small 32:9 screen, for an
 Edge that runs at another resolution. Corsair's other XENEON monitors are
 ordinary desktop screens and don't count.
-
-The same file is in StarEdge and SC_StreamDeckTelemetry: change both.
 """
 import logging
 import sys

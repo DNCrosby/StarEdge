@@ -1,7 +1,8 @@
 """Material Design Icons by name, from an installed Nerd Font (optional).
 
 Nerd Fonts include the Material Design Icons set (glyphs named
-"md-<name>"). The overlay draws a few; without the font it shows text only.
+"md-<name>"). The overlay draws a few and the Stream
+Decks' keys many; without the font they show text only.
 The platform backend finds the font (fc-match on Linux, the Fonts folders on
 Windows).
 """
@@ -12,11 +13,16 @@ log = logging.getLogger(__name__)
 
 
 @lru_cache(maxsize=1)
-def _codepoints():
+def font_path():
     from .platform import find_nerd_font
-    path = find_nerd_font()
+    return find_nerd_font()
+
+
+@lru_cache(maxsize=1)
+def _codepoints():
+    path = font_path()
     if not path:
-        log.info("no Nerd Font found: the overlay shows text without icons")
+        log.info("no Nerd Font found: text without icons on the overlay and the Stream Decks")
         return {}
     try:
         from fontTools.ttLib import TTFont
@@ -32,3 +38,10 @@ def glyph(name):
     if not name:
         return None
     return _codepoints().get(name.replace("-", "_"))
+
+
+@lru_cache(maxsize=64)
+def font(size):
+    """For drawing glyph()'s characters with Pillow; only when there is one."""
+    from PIL import ImageFont
+    return ImageFont.truetype(font_path(), size)

@@ -4,8 +4,6 @@ The shard's name has its data centre in it ("pub_use1b_13459838_220",
 "pub-euw1b-sc-alpha-500-..."): Amazon's short codes, use1 = us-east-1. The game
 doesn't say it any other way. It's where the server is, not who plays there.
 The name comes with telemetry, so this needs no OCR and no console.
-
-The same file is in StarEdge and SC_StreamDeckTelemetry: change both.
 """
 import re
 

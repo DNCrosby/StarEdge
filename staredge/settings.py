@@ -3,7 +3,7 @@
 Written by the control window's Options tab. Command-line flags win over
 these for one run. Most take effect on restart (the control window has a
 Restart button); hotkeys and night lighting apply at once from their own
-files (hotkeys.json, night.json).
+files (hotkeys.json, night.json, theme.json).
 """
 import json
 import logging
@@ -28,10 +28,11 @@ DEFAULTS = {
     "bar_dock": "bottom",       # bar.DOCKS: a side, a corner or center
     "bar_size": "auto",         # how much of the monitor's length: auto, 100, 75, 50, 33, 25 (%)
     "bar_background": "desktop",  # black: the rest of the monitor blacked out; desktop: kept
+    "units": "metric",          # units.UNITS: metric or imperial, for heights and vertical speed
     "uex": True,                # the UEX cargo market on foot
     "download": True,           # cargo sizes and payouts from the Star Citizen wiki
     "game_log": True,           # Game.log extras: contracts, location, loadout...
-    "ocr": False,               # read the quantum drive and more off the screen
+    "ocr": True,                # read the quantum drive and more off the screen
     "overlay": True,            # contract route / server panels over the game
     "overlay_corner": "top-right",
     "hud_scale": 100,           # size of the panels over the game, % (HUD_SCALES)
@@ -39,6 +40,11 @@ DEFAULTS = {
     "hud_up": 0,                # px they're moved up (+) or down (-)
     "hud_start": "crash",       # panels at the start: hudstate.STARTS
     "hotkeys": True,
+    "decks": False,             # drive the Stream Decks (deck/manager.py)
+    "deck_keys": True,          # their keys are sent to the game (off: they only show)
+    "deck_brightness": 60,      # 5-100 %
+    "deck_side": "left",        # the XL's red Edge page keys: left or right
+    "deck_autoaccept": False,   # accept contracts your party shares (deck/autoaccept.py)
     "sound_touch": True,        # a click when a touch button is pressed (sound.py)
     "sound_hotkeys": True,      # and when a hotkey is recognized
     "sound_volume": 50,         # 0-100 %
@@ -77,6 +83,12 @@ def load():
     if out["touch_buttons"] not in TOUCH_SIDES:
         out["touch_buttons"] = DEFAULTS["touch_buttons"]
     out["hud_scale"] = min(HUD_SCALES[1], max(HUD_SCALES[0], out["hud_scale"]))
+    from .units import UNITS
+    if out["units"] not in dict(UNITS):
+        out["units"] = DEFAULTS["units"]
+    if out["deck_side"] not in ("left", "right"):
+        out["deck_side"] = DEFAULTS["deck_side"]
+    out["deck_brightness"] = min(100, max(5, out["deck_brightness"]))
     out["sound_volume"] = min(100, max(0, out["sound_volume"]))
     from .hudstate import STARTS
     if out["hud_start"] not in dict(STARTS):
