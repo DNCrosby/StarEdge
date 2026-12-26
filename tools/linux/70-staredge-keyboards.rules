@@ -3,6 +3,9 @@
 #   sudo cp tools/linux/70-staredge-keyboards.rules /etc/udev/rules.d/
 #   sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=input
 # Every program you run can then read your keystrokes, as with the input group.
-# The second rule lets StarEdge type r_displayinfo for the player counts.
+# The second rule lets StarEdge type r_displayinfo for the player counts, and
+# the Stream Decks' keys. The last two are for the Stream Decks themselves.
 SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_KEYBOARD}=="1", TAG+="uaccess"
 KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="0fd9", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="0fd9", TAG+="uaccess"

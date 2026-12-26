@@ -68,7 +68,8 @@ devices; check the Status tab before changing anything.)
 
 The player-count refresh types `r_displayinfo` into the game's console through
 a virtual keyboard, which needs `/dev/uinput`; the udev rule above gives access
-to that too (on many desktops, Steam's rules already do).
+to that too (on many desktops, Steam's rules already do). The Stream Decks' keys need it as
+well, and the rules file gives access to the decks themselves.
 
 Hotkeys follow key positions: evdev reports physical keys, named as on a US
 keyboard.
@@ -121,8 +122,8 @@ Wayland as is.
 
 ## Coming from sc-deck
 
-The first run copies sc-deck's settings (`~/.config/sc-deck`: fleet and
+StarEdge drives the Stream Decks itself now, so sc-deck isn't needed any more
+([STREAMDECK.md](STREAMDECK.md)). The first run copies sc-deck's settings (`~/.config/sc-deck`: fleet and
 removed contracts, night lighting, maps, OCR regions) and caches into
-StarEdge's folders. Don't run sc-deck's Edge and StarEdge at the same time:
-both would put a window on the Edge. sc-deck with `--edge off` (decks only)
-is fine beside StarEdge.
+StarEdge's folders. Don't run both at the same time: each would put a window on
+the Edge, and StarEdge leaves the decks alone while sc-deck has them.

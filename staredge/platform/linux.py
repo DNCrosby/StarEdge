@@ -211,7 +211,7 @@ class HotkeyListener:
                 continue
             except OSError:
                 continue
-            if d.name != TYPIST and _is_keyboard(d):
+            if d.name not in (TYPIST, DECK_KEYS) and _is_keyboard(d):
                 self._devs[p] = d
                 self._held[p] = set()
                 log.info("hotkeys: reading %s (%s)", d.name, p)
@@ -296,11 +296,12 @@ class HotkeyListener:
 
 
 TYPIST = "StarEdge keyboard"
+DECK_KEYS = "StarEdge deck keys"        # not read for hotkeys: the decks press what they mean
 
 
 class Typist:
     """Types into the window that has the keyboard, through a virtual one
-    (/dev/uinput). Only players.py uses it. US key positions, as the game's."""
+    (/dev/uinput). Only players.py uses it (the decks: KeySender). US key positions, as the game's."""
     HOLD_S, GAP_S = 0.02, 0.015
 
     def __init__(self):
@@ -344,6 +345,77 @@ class Typist:
     def text(self, s):
         for ch in s:
             self.key({"_": "minus", " ": "space"}.get(ch, ch), shift=ch == "_")
+
+
+class KeySender:
+    """The Stream Decks' presses (deck/keyboard.py): keys, mouse buttons and the
+    wheel, through a virtual device of their own (/dev/uinput)."""
+    NAMES = {
+        "lalt": "KEY_LEFTALT", "ralt": "KEY_RIGHTALT", "lctrl": "KEY_LEFTCTRL",
+        "rctrl": "KEY_RIGHTCTRL", "lshift": "KEY_LEFTSHIFT", "rshift": "KEY_RIGHTSHIFT",
+        "pgup": "KEY_PAGEUP", "pgdn": "KEY_PAGEDOWN", "kpplus": "KEY_KPPLUS",
+        "kpminus": "KEY_KPMINUS", "[": "KEY_LEFTBRACE", "]": "KEY_RIGHTBRACE",
+        "mouse1": "BTN_LEFT", "mouse2": "BTN_RIGHT", "mouse3": "BTN_MIDDLE",
+    }
+    WHEEL = {"wheelup": 1, "wheeldown": -1}
+
+    def __init__(self):
+        from evdev import UInput, ecodes as e
+        self.e = e
+        caps = {e.EV_KEY: [c for n, c in e.ecodes.items() if n.startswith("KEY_") and c < 0x2ff]
+                + [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE],
+                e.EV_REL: [e.REL_X, e.REL_Y, e.REL_WHEEL]}
+        try:
+            self.ui = UInput(caps, name=DECK_KEYS)
+        except Exception as err:
+            raise RuntimeError(f"no access to /dev/uinput (see docs/LINUX.md): {err}") from err
+
+    def parse(self, combo):
+        """[("key", code) or ("wheel", +-1)]; ValueError for an unknown key."""
+        keys = []
+        for part in combo.lower().split("+"):
+            part = part.strip()
+            if part in self.WHEEL:
+                keys.append(("wheel", self.WHEEL[part]))
+                continue
+            code = self.e.ecodes.get(self.NAMES.get(part, "KEY_" + part.upper()))
+            if code is None:
+                raise ValueError(f"unknown key {part!r} in {combo!r}")
+            keys.append(("key", code))
+        return keys
+
+    def press(self, combo, hold, gap=0.01):
+        e, ui, keys = self.e, self.ui, self.parse(combo)
+        for kind, code in keys:
+            if kind == "key":
+                ui.write(e.EV_KEY, code, 1)
+                ui.syn()
+                if len(keys) > 1:
+                    time.sleep(0.02)            # let modifiers register first
+        for kind, code in keys:
+            if kind == "wheel":
+                ui.write(e.EV_REL, e.REL_WHEEL, code)
+                ui.syn()
+        time.sleep(hold)
+        for kind, code in reversed(keys):
+            if kind == "key":
+                ui.write(e.EV_KEY, code, 0)
+                ui.syn()
+                time.sleep(gap)
+
+    def close(self):
+        self.ui.close()
+
+
+def deck_rival():
+    """What else is driving the Stream Decks (sc-deck), or None: two programs
+    would draw over each other and both press keys."""
+    for d in Path("/proc").iterdir():
+        if d.name.isdigit():
+            args = _cmdline(d.name).split()
+            if "-m" in args and args[args.index("-m") + 1:][:1] == ["scdeck"] and "--no-decks" not in args:
+                return "sc-deck is using them: stop it in SC Deck Control and quit that"
+    return None
 
 
 def combo_from_qt(event):
