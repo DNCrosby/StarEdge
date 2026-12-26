@@ -9,8 +9,6 @@ the gateway station.
 
 Feeder keeps LogExtras.where up to date (for the route, the pages and the
 market) and writes where.json for the overlay, a separate process.
-
-The same file is in StarEdge and SC_StreamDeckTelemetry: change both.
 """
 import json
 import logging

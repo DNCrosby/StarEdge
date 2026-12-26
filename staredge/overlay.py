@@ -44,7 +44,7 @@ from .gamelog import LogExtras, LogFollower
 from .paths import AutoChannel, game_log
 from .plan import just_taken, money
 from .starmap import LOCAL_HOP_MIN, gm_text
-from . import joinwatch, region, scanhud, serverhud, whereabouts
+from . import bigship, joinwatch, region, scanhud, serverhud, whereabouts
 
 CORNERS = ("top-right", "top-left", "bottom-right", "bottom-left")
 APP_GONE_S = 20
@@ -316,10 +316,10 @@ class Painter:
         return y + h + 9 * k
 
     def reminder(self, p, r, x0, x1, y):
-        """What to know about the places of a contract (plan.Reminder): amber, or
-        green when it's good news."""
+        """What to know about the places of a contract (plan.Reminder): amber,
+        green when it's good news, red when your ship can't do it."""
         k = self.k
-        tone = GREEN if r.ok else AMBER
+        tone = GREEN if r.ok else RED if r.bad else AMBER
         body = self.wrap(r.text, 8.6, x1 - x0 - 20 * k, False, 4)
         h = 29 * k + len(body) * 15 * k + 4 * k
         self.rrect(p, x0, y, x1 - x0, h, 7, fill=self.color(tone, 46), line=self.color(tone, 200), lw=1.2)
@@ -330,6 +330,50 @@ class Painter:
             self.text(p, x0 + 10 * k, yy, t, 8.6, TEXT)
             yy += 15 * k
         return y + h + 9 * k
+
+    def next_stop(self, p, m, x0, x1, y):
+        """Where to go next and what for, in a box like the totals' tiles. At
+        the last stop, that one."""
+        k = self.k
+        route = m["route"]
+        st = next((s for s in route.stops if not s.here), None)
+        now = next((s for s in route.stops if s.here), None)
+        last = st is None
+        st = st or now
+        rgb = GREEN if last else BLUE
+        jobs = ([(f"DROP {_amount(j)}", ORANGE) for j in st.drops()] + [(f"LOAD {_amount(j)}", GREEN) for j in st.loads()]
+                + [(j.summary(), TEXT) for j in st.others()])
+        shown = jobs[:2] if len(jobs) > 3 else jobs[:3]
+        h = (42 + 14 * len(shown) + (12 if len(jobs) > len(shown) else 0)) * k
+        self.rrect(p, x0, y, x1 - x0, h, 6, fill=self.color(TEXT, 14), line=self.color(TEXT, 26), lw=0.6)
+        self.rrect(p, x0, y + 8 * k, 3 * k, h - 16 * k, 1.5, fill=self.color(rgb, 200))
+        tx, right = x0 + 10 * k, x1 - 10 * k
+        # what's left to do here comes first
+        if last:
+            first = "you're here"
+        elif now is not None and now.jobs:
+            work = {(True, False): "loading", (False, True): "unloading"}.get(
+                (bool(now.loads()), bool(now.drops())), "the jobs")
+            first = f"after {work} here"
+        else:
+            first = ""
+        self.text(p, tx, y + 6 * k, "LAST STOP" if last else "NEXT STOP", 6.8, MUTED, spacing=0.6)
+        if first:
+            self.text(p, right, y + 6 * k, first, 7.2, GREEN, right=True)
+        far = ("" if last else f"{st.leg_min:.0f} min" if st.leg_min else "")
+        fw = self.text(p, right, y + 19 * k, far, 11, rgb, bold=True, right=True) if far else 0
+        self.text(p, tx, y + 17 * k, self.elide(bigship.short(st.place), 13, right - tx - fw - 8 * k, True), 13, TEXT,
+                  bold=True)
+        yy = y + 38 * k
+        nodock = route.big and route.big[1] and st.dock is False and (st.drops() or st.loads())
+        note = f"{route.big[0]}: no dock" if nodock else ""
+        for i, (what, col) in enumerate(shown):
+            nw = self.text(p, right, yy, note, 7.5, RED, bold=True, right=True) if note and not i else 0
+            self.text(p, tx, yy, self.elide(what, 8.6, right - tx - nw - 8 * k, True), 8.6, col, bold=True)
+            yy += 14 * k
+        if len(jobs) > len(shown):
+            self.text(p, tx, yy, f"+{len(jobs) - len(shown)} more", 7.2, MUTED)
+        return y + h + 6 * k
 
     # the panel -------------------------------------------------------------
     def paint(self, p, m, width):
@@ -387,6 +431,8 @@ class Painter:
             self.text(p, tx + 10 * k, y + 4 * k, val, 13, rgb, bold=True)
             self.text(p, tx + 10 * k, y + 26 * k, label, 6.8, MUTED, spacing=0.6)
         y += 48 * k
+        if route.stops:
+            y = self.next_stop(p, m, x0, x1, y)
         if route.unpriced and route.reward:
             n = route.unpriced
             self.text(p, x0, y, f"+ {n} contract{'s' if n > 1 else ''} without a known payout", 7.2, MUTED)

@@ -18,8 +18,6 @@ How an item leads to its picture:
     *.cgfm *.cgam *.skinm the triangles
 None of these formats is documented; they change with game versions, and then
 an item has no picture until this is brought up to date.
-
-The same file is in StarEdge and SC_StreamDeckTelemetry: change both.
 """
 import array
 import json

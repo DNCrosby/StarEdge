@@ -9,8 +9,9 @@ The refresh button or hotkey (commands.py: hud.players) looks there with OCR.
 When the line isn't on the screen it opens the console, types that command,
 closes the console, takes a picture and types `r_displayinfo 0`: about 2 s.
 
-This is the only thing StarEdge ever types into the game. It happens only when
-you ask for it, only while the game window has the keyboard, and never by itself.
+Apart from the Stream Decks' keys this is the only thing StarEdge types into the
+game. It happens only when you ask for it (opening the Stream Deck's HUD page asks
+once per server) and only while the game window has the keyboard.
 """
 import logging
 import threading

@@ -80,6 +80,19 @@ def _sound():
     return f"miniaudio {miniaudio.__version__}"
 
 
+def _decks():
+    """The keys drawn, and the library there; no deck is opened."""
+    from StreamDeck.DeviceManager import DeviceManager  # noqa: F401
+    from .deck import controller, layout, pictures  # noqa: F401
+    from .deck.render import draw_face
+    from .state import GameState
+    s = GameState().snapshot()
+    faces = [k.face(s, None) for k in layout.PAGES["flight"] if type(k).__name__ == "Readout"]
+    for f in faces:
+        draw_face(f, 96, 96)
+    return f"{len(layout.PAGES)} pages"
+
+
 def _models():
     """The zstd reader for the game's files (item pictures)."""
     from . import gamemodels
@@ -109,7 +122,7 @@ def main(argv):
     from .app import load_fonts
     qapp = QApplication(["StarEdge"])
     load_fonts()
-    tests = [_backend, _fonts, _edge, _windows, _telemetry, _https, _sound, _models]
+    tests = [_backend, _fonts, _edge, _windows, _telemetry, _https, _sound, _decks, _models]
     if "--ocr" in argv:
         tests.append(_ocr)
     lines, failed = [f"StarEdge {__version__} on {sys.platform}, Python {sys.version.split()[0]}"], 0

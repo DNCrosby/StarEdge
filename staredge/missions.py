@@ -317,7 +317,8 @@ class MissionLog:
             return (int(tail) if tail.isdigit() else 0, oid)
         oids = sorted({o for o in list(m.markers) + list(m.objectives) if o.startswith("pickup")},
                       key=n)
-        if any(not m.objectives[o].inferred and m.objectives[o].place
+        ours = {got[4].strip() for t in m.screen_pickups if (got := _PICKUP.match(t))}   # an earlier reading
+        if any(not m.objectives[o].inferred and m.objectives[o].place and m.objectives[o].place not in ours
                for o in oids if o in m.objectives):
             return
         cargos = {o.cargo for o in m.objectives.values() if o.kind == "deliver" and o.cargo}

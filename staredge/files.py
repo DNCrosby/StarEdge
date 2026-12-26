@@ -4,8 +4,6 @@ never be left half written.
 Windows refuses to replace a file while anyone has it open, the overlay
 reading it or a virus scanner looking at it ("Access is denied"), and to open
 one that is just being replaced. Both last milliseconds: try again.
-
-The same file is in StarEdge and SC_StreamDeckTelemetry: change both.
 """
 import os
 import time

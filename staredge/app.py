@@ -1,4 +1,4 @@
-"""StarEdge: Star Citizen telemetry on the Corsair Xeneon Edge, run from hotkeys.
+"""StarEdge: Star Citizen telemetry on the Corsair Xeneon Edge and Stream Decks.
 
     staredge                      # live: telemetry, the Edge, the overlay, hotkeys
     staredge --demo               # synthetic telemetry, no game needed
@@ -7,7 +7,7 @@
 
 One process: the telemetry and Game.log readers on threads, the Edge window,
 the control window and the tray icon on Qt's main thread, hotkeys from the
-platform backend's listener. The overlay over the game is a second process
+platform backend's listener, the Stream Decks on a thread of their own. The overlay over the game is a second process
 (on Linux it must be an X11 window), fed through serverhud.py's file.
 """
 import argparse
@@ -109,6 +109,8 @@ def parse_args(argv):
     ap.add_argument("--overlay", choices=settings_mod.CORNERS, help="overlay corner")
     ap.add_argument("--no-overlay", action="store_true", help="no overlay over the game")
     ap.add_argument("--no-hotkeys", action="store_true", help="don't listen for hotkeys")
+    ap.add_argument("--decks", action=argparse.BooleanOptionalAction, default=None,
+                    help="use the Stream Decks, or not, this run")
     ap.add_argument("--hidden", action="store_true", help="start in the tray")
     ap.add_argument("--log-file", default=str(paths.LOG_FILE), help="'' for none")
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -148,6 +150,8 @@ def effective(args):
         s["overlay"] = False
     if args.no_hotkeys:
         s["hotkeys"] = False
+    if args.decks is not None:
+        s["decks"] = args.decks
     if args.verbose:
         s["verbose"] = True
     return s
@@ -187,14 +191,19 @@ class App:
         self.bridge = Bridge()
         self.bridge.call.connect(lambda fn: fn())
 
-        from . import sound
+        from . import sound, units
         sound.configure(self.settings)
+        units.use(self.settings["units"])
         self._start_data()
         self._watch_screens()
         self._start_edge()
         self._start_overlay()
         self._start_scan()
         self._start_hotkeys()
+        from .deck.manager import Decks
+        self.decks = Decks(self)
+        if s["decks"]:
+            self.decks.start()
 
         self.timer = QTimer()
         self.timer.timeout.connect(self.tick)
@@ -213,11 +222,12 @@ class App:
             LogFollower(lambda: game_log(self.channel()), self.extras).start()
         screen = self.screen = None
         if s["ocr"] and not self.args.demo:
-            try:
+            from importlib.util import find_spec
+            if find_spec("rapidocr"):          # on by default, but not in every download
                 from .ocr import ScreenExtras
                 screen = self.screen = ScreenExtras()
-            except ImportError as e:
-                log.warning("ocr: not installed (%s); see OCR in the README", e)
+            else:
+                log.info("ocr: not installed (the -ocr download, or requirements-ocr.txt)")
         jumps = None
         if self.args.demo:
             from .demo import DemoScreen, demo_extras
@@ -307,12 +317,19 @@ class App:
         from . import edge as edgemod, winplace
         uex = self._page_data()
         self.edge = edgemod.EdgeWindow(self.state, placement, uex, self.catalog, self.items,
-                                       windowed=bool(windowed), rail=s["touch_buttons"],
+                                       windowed=bool(windowed), rail=self._rail(),
                                        screen=self.qapp.primaryScreen())
         self.edge_at = self._place_key(placement)
         winplace.pages = placement and (placement.screen.name(), placement.window)
         self.edge.touched = self._edge_shown
         self._edge_shown()
+
+    def _rail(self):
+        """Where the pages' touch buttons go: nowhere while a Stream Deck XL is
+        on, whose red column does the same."""
+        decks = getattr(self, "decks", None)         # made after the Edge
+        c = decks.controller if decks is not None else None
+        return "off" if c is not None and c.xl is not None else self.settings["touch_buttons"]
 
     @staticmethod
     def _place_key(pl):
@@ -445,8 +462,13 @@ class App:
         snap = self.state.snapshot()
         serverhud.sample(snap)          # writes the overlay's file while it runs
         hudstate.track()
-        for r in just_taken(snap.route, self.reminded):
-            edgectl.flash(r.title, r.text, "on" if r.ok else "warn", seconds=12)
+        if self.edge is not None:
+            self.edge.view.rail = self._rail()
+        # one at a time: of several contracts taken together, the one that can't be done
+        new = just_taken(snap.route, self.reminded)
+        if new:
+            r = max(new, key=lambda r: (r.bad, not r.ok))
+            edgectl.flash(r.title, r.text, "on" if r.ok else "alert" if r.bad else "warn", seconds=20 if r.bad else 12)
         if self.settings["hotkeys"]:
             self.dispatcher.reload_if_changed()
 
@@ -462,6 +484,7 @@ class App:
         sound.stop()
         if self.edge is not None:        # first: it's what you see
             self._close_edge()
+        self.decks.stop()                # before the telemetry they show
         try:
             self.dispatcher.stop()
         except Exception:

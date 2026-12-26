@@ -12,8 +12,6 @@ it, then over it.
 The wreck's name comes from the contract (Game.log), and so do the time spent
 on it and its end (Jobs); its facts come from the Star Citizen wiki. How many SCU a whole wreck gives isn't published, so it isn't
 shown; the HUD's yield is.
-
-The same file is in StarEdge and SC_StreamDeckTelemetry: change both.
 """
 import json
 import logging

@@ -88,7 +88,8 @@ def hud_scan(app):
     if _overlay_off():
         return
     if not scanhud.enabled:
-        edgectl.flash("SCAN PANEL NEEDS OCR", "turn it on in StarEdge's options", "warn")
+        edgectl.flash("SCAN PANEL NEEDS OCR", "this download doesn't have it" if app.settings["ocr"] else
+                      "turn it on in StarEdge's options", "warn")
         return
     on = scanhud.toggle()
     edgectl.flash("SCAN PANEL " + ("ON" if on else "OFF"), "", "on" if on else "off")

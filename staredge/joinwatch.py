@@ -7,7 +7,6 @@ that hangs far longer is often a "shard lock": the character is still held by
 the shard it was last on. The game doesn't say so, so this only says "may".
 
 The advice is players' (Spectrum: "Shard Locking and Workarounds"), not CIG's.
-The same file is in StarEdge and SC_StreamDeckTelemetry: change both.
 """
 import re
 import time

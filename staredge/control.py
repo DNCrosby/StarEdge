@@ -6,6 +6,8 @@ Tabs:
 - Hotkeys: every command, its combo and how it fares against Star Citizen's
   binds, the desktop's shortcuts and the other hotkeys (hotkeys.check).
   Set... records a combo; changes apply at once.
+- Stream Decks: the decks on and off, their keys, brightness and a picture of
+  what they show (deck/decktab.py); all of it works at once.
 - Options: saved to settings.json, applied on Restart; cargo fleet and
   night lighting apply at once.
 - Log: the live log.
@@ -228,8 +230,14 @@ class ControlWindow(QMainWindow):
         from .edgetab import EdgeTab
         self.edge_tab = EdgeTab(self.app)
         tabs.addTab(_scrolled(self.edge_tab), "Edge")
+        from .deck.decktab import DeckTab
+        self.deck_tab = DeckTab(self.app, self._keep)
+        tabs.addTab(_scrolled(self.deck_tab), "Stream Decks")
         tabs.addTab(_scrolled(self._hotkeys_tab()), "Hotkeys")
         tabs.addTab(_scrolled(self._options_tab()), "Options")
+        from .themetab import ThemeTab
+        self.theme_tab = ThemeTab()
+        tabs.addTab(_scrolled(self.theme_tab), "Themes")
         from .soundtab import SoundTab
         self.sound_tab = SoundTab(self.app.settings, self._keep)
         tabs.addTab(_scrolled(self.sound_tab), "Sounds")
@@ -291,7 +299,7 @@ class ControlWindow(QMainWindow):
     def _status_tab(self):
         w = QWidget()
         lay = QVBoxLayout(w)
-        self.st = {k: _label("") for k in ("telemetry", "game", "edge", "overlay", "hotkeys")}
+        self.st = {k: _label("") for k in ("telemetry", "game", "edge", "overlay", "decks", "hotkeys")}
         f = QFormLayout()
         f.addRow("Telemetry", self.st["telemetry"])
         f.addRow("Game", self.st["game"])
@@ -303,6 +311,7 @@ class ControlWindow(QMainWindow):
         erow.addWidget(self.edge_box)
         f.addRow("Secondary Monitor", erow)
         f.addRow("Overlay", self.st["overlay"])
+        f.addRow("Stream Decks", self.st["decks"])
         f.addRow("Hotkeys", self.st["hotkeys"])
         g = QGroupBox("Now")
         g.setLayout(f)
@@ -470,6 +479,7 @@ class ControlWindow(QMainWindow):
     def _keep_scale(self):
         """Save a change that was only just made, without waiting for the timer."""
         self.sound_tab.flush()
+        self.deck_tab.flush()
         if self._scale_timer.isActive():
             self._scale_timer.stop()
             self._keep_look()
@@ -576,6 +586,7 @@ class ControlWindow(QMainWindow):
             self._edge_was = a.settings["edge_on"]
             self.opt["edge_on"].setChecked(self._edge_was)
         self.st["overlay"].setText(a.overlay_state())
+        self.st["decks"].setText(a.decks.status)
         self.st["hotkeys"].setText(a.listener.status)
         self.launch_btn.setEnabled(game is None)
         # setup checks
@@ -816,6 +827,19 @@ class ControlWindow(QMainWindow):
             self.opt[key] = cb
             return cb
 
+        from . import units
+        main = QFormLayout()
+        self.opt["units"] = QComboBox()
+        for v, text in units.UNITS:
+            self.opt["units"].addItem(text, v)
+        self.opt["units"].setCurrentIndex(max(0, self.opt["units"].findData(s["units"])))
+        self.opt["units"].setToolTip("For altitude, vertical speed and the smaller speed reading. Ship speed stays "
+                                     "in m/s and distances in space in km, Mm and Gm, as in the game.")
+        main.addRow("Units of measure", self.opt["units"])
+        g = QGroupBox("General")
+        g.setLayout(main)
+        lay.addWidget(g)
+
         game = QFormLayout()
         self.opt["channel"] = QComboBox()
         self.opt["channel"].addItem("Automatic (the running game, else the last played)", "auto")
@@ -995,6 +1019,8 @@ class ControlWindow(QMainWindow):
             QMessageBox.warning(self, "Options", f"Couldn't save: {e}")
             return
         self.app.settings_saved = s
+        from . import units
+        units.use(s["units"])                                # at once, like the next
         if restart:
             self.app.restart()
         elif s["edge_on"] != (self.app.edge is not None):    # this one applies at once

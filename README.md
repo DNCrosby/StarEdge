@@ -1,8 +1,8 @@
 # StarEdge
 
-Star Citizen's local telemetry beside and over the game, as a standalone
-app: no Stream Deck needed. It has **two separate parts**, and you can use
-both or just one:
+Star Citizen's local telemetry beside and over the game. It has **two separate
+parts**, and you can use both or just one, plus
+[Elgato Stream Decks](docs/STREAMDECK.md) if you have them:
 
 | | 1. The HUD | 2. The Xeneon Edge |
 |---|---|---|
@@ -14,9 +14,10 @@ both or just one:
 
 ![The HUD over the game on the monitor, and the Edge's pages on their own screen under it](docs/overview.png)
 
-It's the Edge part of sc-deck (SC_StreamDeckTelemetry), with the Stream Deck
-XL's keys turned into touch buttons and into **global hotkeys** you can
-remap, with warnings when a combo steps on a Star Citizen bind.
+It replaces sc-deck (SC_StreamDeckTelemetry): the Stream Deck XL and + work as
+they did there, from the **Stream Decks** tab. Without them, touch buttons and
+**global hotkeys** do the same; you can remap those, with warnings when a combo
+steps on a Star Citizen bind.
 
 **Set Star Citizen's window mode to borderless.** Both parts need it: the HUD
 to show over the game, the Edge so that a touch doesn't pull the mouse out.
@@ -53,7 +54,7 @@ on `windows11`.
 | Panel | Hotkey | Shows |
 |---|---|---|
 | **Server health** | Ctrl+; | server FPS, ping and packet loss with their last minutes, the server's region (US, EU, ASIA, AUS), players on the shard and server, frame times, your PC's FPS and VRAM, and which server it is: region, live or PTU, game build, shard |
-| **Contract route** | Ctrl+' | your open contracts as one route: where to load and drop what, time, payout, aUEC per hour. Ctrl+. steps through each contract's objectives. Taking cargo to or from Starlight reminds you that it only loads in a hangar, also with the panel off. With a Hull C, D or E in your fleet, each contract you take tells you whether that ship can load and unload at its stops (it needs a loading dock), and every stop is marked; the Market page shows the same for all your contracts |
+| **Contract route** | Ctrl+' | your open contracts as one route: where to load and drop what, time, payout, aUEC per hour, with a box for the next stop: how far, and what to do there. Ctrl+. steps through each contract's objectives. Taking cargo to or from Starlight reminds you that it only loads in a hangar, also with the panel off. With a Hull C, D or E in your fleet, each contract you take tells you whether that ship can load and unload at its stops (it needs a loading dock), and every stop is marked; the Market page shows the same for all your contracts |
 | **Scan signature** | Ctrl+\ | in scan, mining and salvage mode, what the signature you aim at is (17,925 = 5 × Gold), what it sells for and the last few seen |
 
 - Clicks go through the panels. They follow the game window and hide when it
@@ -64,7 +65,8 @@ on `windows11`.
   helps, in order. After an error it shows the code, and what to do for the ones
   it knows. The advice is players', not CIG's (`staredge/joinwatch.py`).
 - **Ctrl+8** swaps the panels' sides.
-- The scan panel needs OCR (optional). The signatures are community values in
+- The scan panel needs OCR, which is on when it's installed (a tick in the
+  options). The signatures are community values in
   `staredge/scanhud.py`: check them after a patch. A number that isn't a known
   rock shows what it might be: two kinds of rock that add up to it, or the
   nearest rock's number. Those are guesses, marked with a question mark. The
@@ -85,8 +87,8 @@ on `windows11`.
 - **Player counts** are read when you ask: **Ctrl+-**, REFRESH on the Edge's HUD
   page, or the button on the Status tab (needs OCR). The game shows them only
   with `r_displayinfo 3`, so StarEdge types that into the game's console, reads
-  the screen and types `r_displayinfo 0`: about 2 seconds. It's the only thing
-  StarEdge ever types into the game, and never by itself. If you have the
+  the screen and types `r_displayinfo 0`: about 2 seconds. Without Stream Decks it's the
+  only thing StarEdge ever types into the game, and never by itself. If you have the
   display on already it only reads.
 - **Size:** the slider on the Status tab scales all the panels from 50% to 150%,
   while you watch.
@@ -148,7 +150,8 @@ fifth button, HUD, is always there.
 - **Until you pick, the Edge picks:** the ship's job seated (MINING in a
   Prospector, MOLE, Golem…, SALVAGE in a Vulture, Reclaimer, Fortune, Moth, Salvation, else
   FLIGHT), the market on foot. Each side keeps its own pick.
-- **Touch buttons** go on the left or right, or away (Options). Set
+- **Touch buttons** go on the left or right, or away (Options). With a Stream Deck XL
+  on they're away: its red column picks the pages. Set
   Star Citizen to **borderless window**: in the other modes a touch pulls the
   mouse out of the game. If you can't, give the pages hotkeys in the Hotkeys
   tab.
@@ -192,6 +195,33 @@ KDE Plasma (Wayland) that takes a window rule, which StarEdge adds.
 **Start the demo** shows everything without the game: a made-up flight on the
 Edge, and all three HUD panels on your main monitor. **Stop the demo** goes
 back.
+
+**Units of measure**, at the top of the Options tab, are metric unless you pick
+imperial: altitude in feet, vertical speed in ft/s and mph under the speed, in
+every theme and on the Stream Decks. Ship speed stays in m/s and distances in
+space in km, Mm and Gm, as in the game.
+
+**The Themes tab** picks how the Edge's instruments look, with a picture of
+each; a pick shows at once. **Default** has red flags that swing in over the
+altimeters when there's no reading. **Tapes** has none: above what they can
+measure (40,000 m, radar 10,000 m), and in space, their wheels roll on to a red
+and white striped end that reads OUT OF RANGE. **Gauges** makes the flight page
+an aircraft's panel of round instruments. Its altimeters have
+real ones' hands: the long one goes round every 1,000 m (a mark every 10), the
+short broad one shows thousands, the thin one ten thousands. They measure up to
+100,000 m (radar 10,000); with no reading a flag covers the face.
+An odometer under each has the same height in digits, and the striped bar beside the
+radar altimeter fills as the ground comes up: yellow, and red for PULL UP.
+
+![The flight page in the Gauges theme](docs/edge_gauges.png)
+
+![Themes tab](docs/themes.png)
+
+**The Stream Decks tab** turns a Stream Deck XL and + on or off at once, sets
+their brightness and whether their keys reach the game, and shows a live picture
+of them. Everything about them is in [docs/STREAMDECK.md](docs/STREAMDECK.md).
+
+![Stream Decks tab](docs/streamdeck_tab.png)
 
 **The Sounds tab** sets the click you hear when you touch a button or StarEdge
 recognizes a hotkey: on or off for each, the volume, and your own sound file
@@ -331,7 +361,7 @@ keep StarEdge running.
 | | Linux | Windows |
 |---|---|---|
 | settings, hotkeys, night lighting, fleet, maps | `~/.config/staredge/` | `%APPDATA%\StarEdge\` |
-| log, quantum jumps, schema, overlay data | `~/.local/state/staredge/` | `%LOCALAPPDATA%\StarEdge\state\` |
+| log, quantum jumps, schema, overlay data, the decks' ship pictures | `~/.local/state/staredge/` | `%LOCALAPPDATA%\StarEdge\state\` |
 | UEX, wiki caches | `~/.cache/staredge/` | `%LOCALAPPDATA%\StarEdge\cache\` |
 
 On Linux the first run copies sc-deck's settings (fleet, removed contracts,
@@ -344,8 +374,9 @@ night lighting, maps, OCR regions) and caches, if there are any.
 | `app.py` | the app: data, Edge window, overlay process, hotkeys, tray |
 | `control.py` | control window: Status, Edge, Hotkeys, Options, Log |
 | `commands.py` | what hotkeys do (add one here) |
+| `deck/` | the Stream Decks: `layout.py` has every page and key (change them there) |
 | `hotkeys.py`, `keynames.py`, `scbinds.py` | hotkey file, combos, the checks, Star Citizen's binds |
-| `edge.py`, `edge_pages.py`, `hud_pages.py`, `edgetab.py`, `mininglaser.py`, `edgectl.py`, `ledfont.py`, `night.py` | the Edge |
+| `edge.py`, `edge_pages.py`, `hud_pages.py`, `edgetab.py`, `mininglaser.py`, `edgectl.py`, `ledfont.py`, `night.py`, `theme.py`, `themetab.py`, `gauges.py` | the Edge |
 | `bar.py` | which display, and the bar's place, size and rotation |
 | `overlay.py`, `serverhud.py`, `scanhud.py` | the overlay and the files that drive it |
 | `telemetry.py`, `protos.py`, `state.py`, `situation.py`, `demo.py` | telemetry |

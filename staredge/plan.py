@@ -300,6 +300,7 @@ class Reminder:
     text: str
     missions: dict                # mission id -> when it was accepted (time.time())
     ok: bool = False              # good news
+    bad: bool = False             # the ship you're in can't do it: red
     keep: bool = True             # stays on the route panel; else only pops up
 
 
@@ -874,7 +875,7 @@ def _dock_reminders(missions, hidden, big, prob):
         at = {m.id: m.accepted}
         if no:
             out.append(Reminder(f"{name} CAN'T DO THIS ONE", " ".join(
-                [f"No loading dock at {', '.join(no)}. Take a ship that fits a hangar."] + doubt), at, keep=False))
+                [f"No loading dock at {', '.join(no)}. Take a ship that fits a hangar."] + doubt), at, bad=in_use, keep=False))
         elif doubt:
             out.append(Reminder(f"{name}: CHECK THE STOPS", " ".join(
                 doubt + ([f"Loading dock at {', '.join(p for p in what if has[p])}."]
@@ -884,7 +885,7 @@ def _dock_reminders(missions, hidden, big, prob):
                                 at, ok=True, keep=False))
     if never and in_use:
         out.insert(0, Reminder(f"{name}: NO LOADING DOCK", f"It can't load or unload at {', '.join(never)}. "
-                               "Take a ship that fits a hangar for that.", {}))
+                               "Take a ship that fits a hangar for that.", {}, bad=True))
     return out
 
 
